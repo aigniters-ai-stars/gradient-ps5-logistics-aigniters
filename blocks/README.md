@@ -57,6 +57,7 @@ What a block may use, all from `ctx`:
 | `ctx.store.documents("folder")` | the `DATA_DIR/folder/*.md` documents as `{"id", "path", "text"}` |
 | `ctx.store.meta` | `DATA_DIR/meta.json`: statement, seed, as_of_date, params |
 | `ctx.store.write("clean.x" or "kpi.x", rows)` | build a clean or KPI table that later blocks query; works in a dry run (the store lives for one run) |
+| `ctx.store.write_query("clean.x", "SELECT ...")` | the same, built from a query inside DuckDB: much faster for large tables |
 | `ctx.outbox.write("name.md", text)` | files that go out (reports, drafts); refused in a dry run |
 | `ctx.graph` | `neighbors`, `find`, `path`, `as_tools()` for an agent |
 | `ctx.model` | `complete(messages, schema=...)`; may be `None`: have an offline fallback |

@@ -197,6 +197,31 @@ class Store:
         )
         return len(rows)
 
+    def write_query(self, table: str, sql: str) -> int:
+        """Build clean.<name> or kpi.<name> from a read-only query, inside DuckDB.
+
+        Much faster than query() then write() for large tables, because no rows pass
+        through Python. Works in a dry run, like write(). Returns the row count.
+        """
+        if not _TABLE.match(table) or table.split(".")[0] not in WRITABLE_SCHEMAS:
+            raise StoreError(
+                f"write_query() only writes clean.<name> or kpi.<name>, not {table!r}"
+            )
+        statement = sql.strip().rstrip(";")
+        first_word = statement.split(None, 1)[0].lower() if statement else ""
+        if first_word not in _READ_KEYWORDS or ";" in statement:
+            raise StoreError("write_query() takes one read-only SELECT statement")
+        if KEY_DIR in statement:
+            raise StoreError(
+                f"write_query() never reads {KEY_DIR}/: it is for scoring only"
+            )
+        self._con.execute(f"CREATE OR REPLACE TABLE {table} AS {statement}")
+        rows = self._count(table)
+        self.events.append(
+            StoreEvent(kind="write", target=table, rows=rows, detail="query")
+        )
+        return rows
+
     def tables(self) -> list[str]:
         """Every table in raw, clean and kpi, as schema.name."""
         rows = self._con.execute(
