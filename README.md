@@ -154,6 +154,9 @@ block. The contract tests check the imports.
 
 ## Running a use case by hand
 
+Commands run outside `make` do not read `.env`, so they run offline without saying
+so. Add `--env-file .env` after `uv run` when you want your model settings:
+
 ```bash
 uv run python -m usecase.run usecase/usecase.yaml                       # dry run
 uv run python -m usecase.run usecase/usecase.yaml --data-dir other/data

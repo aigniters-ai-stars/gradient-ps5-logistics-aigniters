@@ -175,3 +175,16 @@ def test_partial_record_counts_calls_made_before_a_failure() -> None:
     model.complete([{"role": "user", "content": "q" * 400}])
     record = ctx.record()  # what the runner keeps when the block then raises
     assert len(record.model_calls) == 1 and record.cost_usd > 0
+
+
+def test_write_query_builds_a_layer_inside_duckdb() -> None:
+    store = Store(dry_run=True)
+    store.load_rows("raw.sales", [{"sku": "A", "units": 2}, {"sku": "A", "units": 3}])
+    n = store.write_query(
+        "kpi.totals", "SELECT sku, sum(units) AS units FROM raw.sales GROUP BY 1"
+    )
+    assert n == 1 and store.query("SELECT units FROM kpi.totals") == [{"units": 5}]
+    with pytest.raises(StoreError):
+        store.write_query("raw.x", "SELECT 1")
+    with pytest.raises(StoreError):
+        store.write_query("kpi.x", "DELETE FROM raw.sales")
