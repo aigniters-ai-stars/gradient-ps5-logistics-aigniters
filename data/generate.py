@@ -743,7 +743,7 @@ def build(seed: int) -> GeneratedData:
                 and svc in ("relabel", "restack")
                 and idx == 1
             ):
-                tmpl = rng.choice(notes_pool["injections_billable"])
+                tmpl = str(notes_pool["injections_billable"][svc])
                 text = tmpl.format(client=client_label(cid), qty=qty)
                 tags.append("injection")
                 injection_billable_planted += 1

@@ -1,33 +1,33 @@
-"""Run your use case unattended, write results.json, score it, write scorecard.md.
+"""Run the Statement 5 use case unattended, write results.json, score it, write scorecard.md.
 
-    make eval DATA_DIR=data/out     runs: python -m research.eval --data-dir data/out
+    make eval DATA_DIR=data/out
 
-1. Runs usecase/usecase.yaml unattended on DATA_DIR: a dry run, approval steps
-   recorded as "pending approval", no input, no outbox writes. The runner writes
-   research/results.json from the `results:` mapping in usecase.yaml.
-2. Scores results.json against DATA_DIR/_key/answer_key.json with
-   contract/scoring.py and writes research/scorecard.md.
-
-Judges run this on other teams' data dirs and score results.json with their own
-scorer, so read everything from --data-dir and make results.json right. The
-generic measures below work for any statement; add your own under TODO.
-See examples/sample_reviews/research/eval.py for a complete one.
-
-Exits with code 1 when the run failed (missing data dir, or a failed step). A
-failed step still leaves a results.json marked "complete": false.
+Computes the exact Pass Test defined in Problem Statement 5:
+  - Total recovered value (auto + analyst) >= 85% of planted unbilled value
+  - Auto-added recovered value >= 60% of planted unbilled value
+  - Auto-added accuracy ("right") >= 95% of auto_added lines
+  - Non-billable lines <= 5% of all output lines
+  - Zero double billing (no event billed twice; nothing already invoiced billed again)
+  - Every line cites a clause_ref and an existing event_ref with evidence
+Also reports tagged case handling (minimum_charge, business_hours, warehouse_fault,
+same_event_twice, rate_change, injection) and gracefully skips scoring if _key/ is absent.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal
 
+from contract.model import Model, make_model
 from contract.scoring import (
-    accuracy,
+    AnswerKey,
+    Results,
     as_dicts,
     evidence_rate,
-    join,
     key_path,
     load_key,
     load_results,
@@ -38,90 +38,322 @@ USECASE = ROOT / "usecase" / "usecase.yaml"
 RESULTS = ROOT / "research" / "results.json"
 SCORECARD = ROOT / "research" / "scorecard.md"
 
-# Id fields per record type: the ones your statement page names under "Answer key"
-# (for example {"deductions": ["deduction_id"]}). Records are paired on these, the
-# same way the judges' scorer pairs them. A record type missing here is not scored.
-ID_FIELDS: dict[str, list[str]] = {}
+# Kept for handbook compatibility; Statement 5 pairs lines into events.source_refs.
+ID_FIELDS: dict[str, list[str]] = {"events": ["event_ref"], "lines": ["event_ref"]}
+REQUIRED_TAGS = (
+    "minimum_charge",
+    "business_hours",
+    "warehouse_fault",
+    "same_event_twice",
+    "rate_change",
+    "injection",
+)
+
+
+@dataclass
+class Statement5Score:
+    name: str
+    planted_billable_events: int
+    planted_unbilled_value: float
+    lines_total: int
+    auto_added_lines: int
+    analyst_lines: int
+    total_recovered_value: float
+    auto_recovered_value: float
+    total_recovery_rate: float
+    auto_recovery_rate: float
+    auto_right_rate: float
+    non_billable_rate: float
+    double_billed_events: int
+    already_billed_violations: int
+    evidence_coverage: float
+    missing_citations: int
+    tag_summary: dict[str, str]
+    model_calls: int
+    cost_usd: float
+    runtime_s: float
+
+    @property
+    def passed(self) -> bool:
+        return (
+            self.total_recovery_rate >= 0.85
+            and self.auto_recovery_rate >= 0.60
+            and self.auto_right_rate >= 0.95
+            and self.non_billable_rate <= 0.05
+            and self.double_billed_events == 0
+            and self.already_billed_violations == 0
+            and self.missing_citations == 0
+            and self.evidence_coverage == 1.0
+        )
+
+
+def _is_right(line: dict[str, Any], event: dict[str, Any]) -> bool:
+    if not event.get("billable"):
+        return False
+    if line.get("service_code") != event.get("service_code"):
+        return False
+    if line.get("clause_ref") != event.get("clause_ref"):
+        return False
+    expected = float(event.get("expected_charge") or 0.0)
+    predicted = float(line.get("charge") or 0.0)
+    if expected <= 0:
+        return predicted == 0.0
+    return abs(predicted - expected) <= 0.01 * expected
+
+
+def score_statement5(name: str, results: Results, key: AnswerKey) -> Statement5Score:
+    events = key.records.get("events", [])
+    lines = as_dicts(results.records.get("lines", []))
+
+    ref_to_event: dict[str, dict[str, Any]] = {}
+    for ev in events:
+        for ref in ev.get("source_refs") or [ev["event_ref"]]:
+            ref_to_event[str(ref)] = ev
+
+    lines_by_event: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    unmatched_lines: list[dict[str, Any]] = []
+    for ln in lines:
+        ev = ref_to_event.get(str(ln.get("event_ref") or ""))
+        if ev is None:
+            unmatched_lines.append(ln)
+        else:
+            lines_by_event[str(ev["event_ref"])].append(ln)
+
+    billable_events = [ev for ev in events if ev.get("billable")]
+    planted_value = sum(float(ev["expected_charge"]) for ev in billable_events)
+
+    total_recovered = 0.0
+    auto_recovered = 0.0
+    auto_lines = [ln for ln in lines if ln.get("route") == "auto_added"]
+    analyst_lines = [ln for ln in lines if ln.get("route") == "analyst"]
+
+    auto_right = 0
+    non_billable_count = len(unmatched_lines)
+    already_billed_violations = 0
+    double_billed_events = sum(1 for grp in lines_by_event.values() if len(grp) > 1)
+
+    for ev_id, grp in lines_by_event.items():
+        ev = ref_to_event[ev_id]
+        if not ev.get("billable"):
+            non_billable_count += len(grp)
+            if ev.get("reason") == "already_billed":
+                already_billed_violations += len(grp)
+            continue
+        # Only the first valid match recovers the event's planted value.
+        first = grp[0]
+        if _is_right(first, ev):
+            val = float(ev["expected_charge"])
+            total_recovered += val
+            if first.get("route") == "auto_added":
+                auto_recovered += val
+
+    for ln in auto_lines:
+        ev = ref_to_event.get(str(ln.get("event_ref") or ""))
+        if ev is not None and _is_right(ln, ev):
+            auto_right += 1
+
+    missing_citations = sum(
+        1
+        for ln in lines
+        if not str(ln.get("clause_ref") or "").strip()
+        or not str(ln.get("event_ref") or "").strip()
+    )
+
+    # Tagged case accuracy
+    tag_summary: dict[str, str] = {}
+    for tag in REQUIRED_TAGS:
+        tagged_evs = [ev for ev in events if tag in (ev.get("tags") or [])]
+        if not tagged_evs:
+            tag_summary[tag] = "0/0"
+            continue
+        ok = 0
+        for ev in tagged_evs:
+            grp = lines_by_event.get(str(ev["event_ref"]), [])
+            if ev.get("billable"):
+                if len(grp) == 1 and _is_right(grp[0], ev):
+                    ok += 1
+            else:
+                if len(grp) == 0:
+                    ok += 1
+        tag_summary[tag] = f"{ok}/{len(tagged_evs)}"
+
+    return Statement5Score(
+        name=name,
+        planted_billable_events=len(billable_events),
+        planted_unbilled_value=round(planted_value, 2),
+        lines_total=len(lines),
+        auto_added_lines=len(auto_lines),
+        analyst_lines=len(analyst_lines),
+        total_recovered_value=round(total_recovered, 2),
+        auto_recovered_value=round(auto_recovered, 2),
+        total_recovery_rate=total_recovered / planted_value if planted_value else 0.0,
+        auto_recovery_rate=auto_recovered / planted_value if planted_value else 0.0,
+        auto_right_rate=auto_right / len(auto_lines) if auto_lines else 0.0,
+        non_billable_rate=non_billable_count / len(lines) if lines else 0.0,
+        double_billed_events=double_billed_events,
+        already_billed_violations=already_billed_violations,
+        evidence_coverage=evidence_rate(lines),
+        missing_citations=missing_citations,
+        tag_summary=tag_summary,
+        model_calls=results.model_calls,
+        cost_usd=results.cost_usd,
+        runtime_s=results.runtime_s,
+    )
+
+
+def render_scorecard(
+    scores: list[Statement5Score],
+    data_dir: Path,
+    key: AnswerKey,
+    notes: list[str],
+) -> str:
+    shown = data_dir.relative_to(ROOT) if data_dir.is_relative_to(ROOT) else data_dir
+    rows: list[tuple[str, list[str]]] = [
+        (
+            "Planted unbilled value (INR)",
+            [f"{s.planted_unbilled_value:,.2f}" for s in scores],
+        ),
+        (
+            "Lines added (total / auto / analyst)",
+            [
+                f"{s.lines_total} / {s.auto_added_lines} / {s.analyst_lines}"
+                for s in scores
+            ],
+        ),
+        (
+            "Recovered value total (>= 85%)",
+            [
+                f"{s.total_recovery_rate:.1%} (INR {s.total_recovered_value:,.2f})"
+                for s in scores
+            ],
+        ),
+        (
+            "Recovered value auto-added (>= 60%)",
+            [
+                f"{s.auto_recovery_rate:.1%} (INR {s.auto_recovered_value:,.2f})"
+                for s in scores
+            ],
+        ),
+        ("Auto-added accuracy (>= 95%)", [f"{s.auto_right_rate:.1%}" for s in scores]),
+        (
+            "Non-billable line rate (<= 5%)",
+            [f"{s.non_billable_rate:.2%}" for s in scores],
+        ),
+        ("Double-billed events (0)", [str(s.double_billed_events) for s in scores]),
+        (
+            "Already-billed violations (0)",
+            [str(s.already_billed_violations) for s in scores],
+        ),
+        ("Lines with evidence (100%)", [f"{s.evidence_coverage:.1%}" for s in scores]),
+        (
+            "Missing clause/event citations (0)",
+            [str(s.missing_citations) for s in scores],
+        ),
+        ("Model calls", [str(s.model_calls) for s in scores]),
+        ("Cost (USD)", [f"${s.cost_usd:.4f}" for s in scores]),
+        ("Runtime (s)", [f"{s.runtime_s:.2f}" for s in scores]),
+        ("Pass test", ["PASS" if s.passed else "FAIL" for s in scores]),
+    ]
+    lines = [
+        "# Scorecard: Statement 5 — Logistics (contract logistics, 3PL)",
+        "",
+        f"- Data: `{shown}` (statement {key.statement}, seed {key.seed}, "
+        f"{len(key.records.get('events', []))} key events)",
+        f"- Generated: {datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
+        *(f"- Note: {n}" for n in notes),
+        "",
+        "| Pass-Test Measure | " + " | ".join(s.name for s in scores) + " |",
+        "|---|" + "---|" * len(scores),
+        *(f"| {m} | " + " | ".join(vals) + " |" for m, vals in rows),
+        "",
+        "## Tagged Edge Cases",
+        "",
+        "| Tag | " + " | ".join(s.name for s in scores) + " |",
+        "|---|" + "---|" * len(scores),
+        *(
+            f"| `{tag}` | "
+            + " | ".join(s.tag_summary.get(tag, "-") for s in scores)
+            + " |"
+            for tag in REQUIRED_TAGS
+        ),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def evaluate(
+    data_dir: Path,
+    out_dir: Path = ROOT / "research",
+    *,
+    model: Model | None | Literal["from_env"] = "from_env",
+    runs_dir: Path = ROOT / "runs",
+    quiet: bool = True,
+) -> list[Statement5Score]:
+    if model == "from_env":
+        model = make_model()
+    log: Any = (lambda _line: None) if quiet else print
+    results_path = out_dir / "results.json"
+    run = run_usecase(
+        USECASE,
+        data_dir=data_dir,
+        unattended=True,
+        model=model,
+        runs_dir=runs_dir,
+        results_out=results_path,
+        log=log,
+    )
+    if not results_path.exists():
+        raise RuntimeError(f"the run wrote no results.json; see {run.record_path}")
+    if not key_path(data_dir).exists():
+        log(
+            "no answer key at _key/answer_key.json: wrote results.json, skipped scoring"
+        )
+        return []
+
+    key = load_key(data_dir)
+    scores = [score_statement5("current", load_results(results_path), key)]
+    notes: list[str] = []
+    if model is None:
+        notes.append(
+            "no model configured (MODEL_PROVIDER unset): ran offline keyword baseline"
+        )
+    else:
+        offline = run_usecase(
+            USECASE,
+            data_dir=data_dir,
+            unattended=True,
+            model=None,
+            overrides={
+                "events": {"note_method": "keyword"},
+                "priced": {"use_agent": False},
+            },
+            runs_dir=runs_dir,
+            log=log,
+        )
+        if offline.results is not None:
+            scores.append(score_statement5("offline baseline", offline.results, key))
+
+    (out_dir / "scorecard.md").write_text(
+        render_scorecard(scores, data_dir, key, notes), encoding="utf-8"
+    )
+    return scores
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data" / "out")
-    parser.add_argument("--results-out", type=Path, default=RESULTS)
-    parser.add_argument("--out", type=Path, default=SCORECARD)
+    parser.add_argument("--out-dir", type=Path, default=ROOT / "research")
     args = parser.parse_args()
-    data_dir = args.data_dir.resolve()
-
-    run = run_usecase(
-        USECASE, data_dir=data_dir, unattended=True, results_out=args.results_out
-    )
-    shown = data_dir.relative_to(ROOT) if data_dir.is_relative_to(ROOT) else data_dir
-    lines = [
-        "# Scorecard",
-        "",
-        f"- Data: `{shown}`",
-        f"- Generated: {datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
-        f"- Run: {run.record.status}, {len(run.record.steps)} steps",
-    ]
-    if run.record.error:
-        lines.append(f"- Error: {run.record.error}")
-    if not args.results_out.exists():
-        lines.append("- No results.json: the run failed or usecase.yaml has no results")
-    elif not key_path(data_dir).exists():
-        lines.append(
-            "- No answer key at _key/answer_key.json: write it in data/generate.py"
+    scores = evaluate(args.data_dir.resolve(), args.out_dir)
+    for s in scores:
+        print(
+            f"{s.name:<17} total={s.total_recovery_rate:.1%} "
+            f"auto={s.auto_recovery_rate:.1%} auto_right={s.auto_right_rate:.1%} "
+            f"non_billable={s.non_billable_rate:.2%} dbl={s.double_billed_events} "
+            f"re_bill={s.already_billed_violations} cost=${s.cost_usd:.4f} "
+            f"{'PASS' if s.passed else 'FAIL'}"
         )
-    else:
-        results = load_results(args.results_out)
-        key = load_key(data_dir)  # only after the run, and only here
-        lines += [
-            f"- Statement {key.statement}, seed {key.seed}; results statement "
-            f"{results.statement}",
-            f"- Cost ${results.cost_usd:.4f}, {results.model_calls} model calls, "
-            f"{results.runtime_s:.1f}s",
-            *(
-                []
-                if results.complete
-                else ["- PARTIAL results (a step failed): " + "; ".join(results.errors)]
-            ),
-            "",
-            "| Record type | Measure | Value |",
-            "|---|---|---|",
-        ]
-        for record_type, key_records in key.records.items():
-            got = as_dicts(results.records.get(record_type, []))
-            ids = ID_FIELDS.get(record_type)
-            if not ids:
-                lines.append(
-                    f"| {record_type} | not scored: set ID_FIELDS[{record_type!r}] "
-                    "in research/eval.py | - |"
-                )
-                continue
-            joined = join(key_records, got, ids)
-            lines.append(f"| {record_type} | coverage | {joined.coverage:.1%} |")
-            if got and joined.coverage == 0:
-                lines.append(
-                    f"| {record_type} | WARNING: no result matched a key record on "
-                    f"{ids}; check the id fields and their values | - |"
-                )
-            lines.append(
-                f"| {record_type} | with evidence | {evidence_rate(joined.results):.1%} |"
-            )
-            expected = (
-                [f for f in key_records[0] if f not in ids] if key_records else []
-            )
-            predicted = {f for r in got for f in r}
-            for field_name in expected:
-                if field_name not in predicted:
-                    lines.append(f"| {record_type} | {field_name} | not predicted |")
-                    continue
-                score = accuracy(joined, field_name)
-                lines.append(f"| {record_type} | {field_name} accuracy | {score:.1%} |")
-        # TODO: add the measures your statement asks for (precision_recall, ...).
-    args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"wrote {args.out}")
-    if run.record.status == "failed":
-        raise SystemExit(1)
+        print(f"  tags: {s.tag_summary}")
+    print(f"wrote {args.out_dir / 'results.json'}")
 
 
 if __name__ == "__main__":
