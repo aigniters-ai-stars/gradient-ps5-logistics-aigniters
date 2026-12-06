@@ -1,0 +1,42 @@
+{
+  "contract_styles": [
+    "table",
+    "clauses",
+    "hybrid"
+  ],
+  "clause_intros": {
+    "relabel": [
+      "Re-labelling of inbound or stored pallets with corrected customer SKUs, ASN barcodes, or compliance stickers.",
+      "Pallet re-ticketing and barcode label replacement performed at client request or due to unreadable vendor labels."
+    ],
+    "restack": [
+      "Manual breakdown and restacking of shifted, leaning, or double-stacked pallets onto compliant boards.",
+      "Rebuilding unstable or crushed-tier palletized loads to meet warehouse racking standards."
+    ],
+    "shrink_wrap": [
+      "Application of machine or hand stretch-film wrap to stabilize loose cartons or compromised pallet wraps.",
+      "Full pallet shrink-wrapping and corner-board securing prior to putaway or dispatch."
+    ],
+    "rush_crossdock": [
+      "Expedited dock-to-dock cross-docking bypassing standard storage staging on priority dispatch orders.",
+      "Priority same-shift cross-dock transfer from inbound bay directly to outbound staging or trailer."
+    ],
+    "storage_past_free_days": [
+      "Extended pallet storage charged per pallet per calendar day after expiration of the free storage allowance.",
+      "Over-stay pallet storage fee applicable for each calendar day a pallet remains on hand beyond free days."
+    ],
+    "dock_time_past_free_time": [
+      "Trailer dock detention charged per started hour beyond the free unloading window from arrival to unload completion.",
+      "Extended dock occupancy fee billed per started hour (rounded up) after the allotted free dock time."
+    ],
+    "after_hours_receiving": [
+      "Surcharge per trailer arriving outside standard warehouse business hours (before open, after close, weekends, or holidays).",
+      "Out-of-hours inbound receiving fee applied once per trailer arriving outside normal weekday operating hours."
+    ]
+  },
+  "exclusion_lines": [
+    "No charge applies where rework, damage, or delay is caused by warehouse staff, MHE, or facility equipment.",
+    "Events caused by warehouse personnel or equipment fault are strictly excluded and non-billable.",
+    "Work resulting from internal warehouse handling errors is excluded from invoicing."
+  ]
+}
