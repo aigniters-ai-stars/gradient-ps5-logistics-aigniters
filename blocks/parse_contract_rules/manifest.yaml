@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../contract/manifest.schema.json
+name: parse_contract_rules
+version: 1.0.0
+description: >
+  Parses client 3PL markdown service agreements into typed, validated billing
+  rules (service_code, warehouse_id, rate, free_allowance, minimum_charge,
+  business_hours, dated rate changes, and exclusions), repairing malformed
+  clauses via the language model when available, and writes clean.contract_rules.
+use_when:
+  - Converting markdown rate cards and agreements into structured rules for pricing.
+not_for:
+  - Finding operational events or computing final invoice amounts.
+inputs:
+  - name: clients
+    type: list[ClientIn]
+outputs:
+  - name: rules
+    type: list[BillingRule]
+  - name: repaired_count
+    type: int
+  - name: failed_clauses
+    type: list[str]
+  - name: summary
+    type: str
+data_needed:
+  - documents:contracts
+writes:
+  - clean.contract_rules
+needs_approval: false
+settings:
+  contracts_folder:
+    default: contracts
+  use_model_repair:
+    default: true
+use_case_types:
+  - process_automation
+  - decision_intelligence

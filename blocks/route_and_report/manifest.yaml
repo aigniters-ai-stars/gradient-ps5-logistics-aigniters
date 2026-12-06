@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=../../contract/manifest.schema.json
+name: route_and_report
+version: 1.0.0
+description: >
+  Routes billable invoice lines under the auto_add_limit_inr (<= 25,000 INR and
+  matching exactly one clause) to auto_added and routes all exceptions to the
+  analyst queue, enforces zero duplicate references, writes KPI revenue tables,
+  and outputs invoice lines and a revenue recovery report to the outbox.
+use_when:
+  - Enforcing unattended auto-add limits and producing final billing outputs and reports.
+not_for:
+  - Parsing contracts or adjudicating raw warehouse events.
+inputs:
+  - name: decisions
+    type: list[PricedDecisionIn]
+  - name: auto_add_limit_inr
+    type: float
+outputs:
+  - name: lines
+    type: list[InvoiceLineResult]
+  - name: auto_added_count
+    type: int
+  - name: analyst_count
+    type: int
+  - name: auto_added_inr
+    type: float
+  - name: analyst_inr
+    type: float
+  - name: total_recovered_inr
+    type: float
+  - name: by_client
+    type: dict[str, float]
+  - name: by_clause
+    type: dict[str, float]
+  - name: summary
+    type: str
+data_needed: []
+writes:
+  - kpi.recovered_revenue_by_client
+  - kpi.recovered_revenue_by_clause
+  - outbox:auto_added_invoice_lines.json
+  - outbox:analyst_exception_queue.json
+  - outbox:revenue_recovery_report.md
+needs_approval: false
+settings:
+  limit_override_inr:
+    default: null
+use_case_types:
+  - process_automation

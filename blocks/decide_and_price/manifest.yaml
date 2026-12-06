@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=../../contract/manifest.schema.json
+name: decide_and_price
+version: 1.0.0
+description: >
+  Adjudicates candidate 3PL billing events against parsed contract rules,
+  deduplicates same-event-twice (task + note) pairs, blocks already-billed
+  references and warehouse-fault exclusions, applies dated rate changes and
+  minimum charges, and invokes a tool-using Agent loop on unclear cases with
+  deterministic fallback.
+use_when:
+  - Deciding billability, clause citations, and INR charges for candidate events.
+not_for:
+  - Threshold routing (auto_added vs analyst) or writing outbox reports.
+inputs:
+  - name: candidates
+    type: list[CandidateIn]
+  - name: rules
+    type: list[RuleIn]
+  - name: fault_notices
+    type: list[FaultNoticeIn]
+  - name: graph_data
+    type: GraphFileDict
+outputs:
+  - name: decisions
+    type: list[PricedDecision]
+  - name: billable_count
+    type: int
+  - name: rejected_count
+    type: int
+  - name: agent_cases_used
+    type: int
+  - name: agent_fallback_count
+    type: int
+  - name: summary
+    type: str
+data_needed:
+  - clean.invoice_lines
+  - clean.task_log
+  - clean.dock_events
+  - clean.supervisor_notes
+writes: []
+needs_approval: false
+settings:
+  use_agent:
+    default: true
+  max_agent_cases:
+    default: 30
+  max_steps_per_case:
+    default: 5
+use_case_types:
+  - process_automation
+  - decision_intelligence

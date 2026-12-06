@@ -1,34 +1,47 @@
-# Your use case: a chain of blocks. Copy the shape of examples/sample_reviews/usecase.yaml.
-name: my_use_case
-statement: 0                     # your problem statement number
-description: One sentence on the question your use case answers.
+# Statement 5: Logistics (contract logistics, 3PL) — Bill the extra work the contract already allows.
+# Process automation: unattended within auto_add_limit_inr (25,000 INR); exceptions route to analyst.
+name: logistics_extra_work_billing
+statement: 5
+description: Find unbilled extra 3PL warehouse work, adjudicate against client contracts, and add audit-proof invoice lines.
 
-# Paths are relative to the repo root. --data-dir on the command line overrides data_dir.
 blocks_dir: blocks
 data_dir: data/out
-graph: null                      # e.g. "{data_dir}/graph.json" or graph/graph.json
+graph: null
 outbox: outbox
 
-steps: []
+steps:
+  - id: load
+    block: load_logistics_kpi
 
-# What goes into results.json (make eval): record type -> a list output of a step.
-# Record types and id fields are the ones in your statement's answer key.
-results: {}
-#  cases: $decide.cases          # each item: id fields + predicted fields + evidence
-# Each step is a block or an approval:
-#
-#  - id: orders                  # a name for this step's output
-#    block: read_orders          # the folder name under blocks/
-#    settings: {limit: 1000}     # optional; overrides the manifest defaults
-#
-#  - id: late
-#    block: find_late_orders
-#    inputs: {orders: $orders.orders}   # $<step id>.<output field>
-#
-#  - id: ok_to_send
-#    type: approval              # pauses and asks (or --approve auto)
-#    message: Send the escalation emails?
-#
-#  - id: send
-#    block: draft_escalations
-#    inputs: {late: $late.orders}
+  - id: contracts
+    block: parse_contract_rules
+    inputs:
+      clients: $load.clients
+
+  - id: events
+    block: find_billable_events
+    settings:
+      note_method: model_with_clauses
+    inputs:
+      clients: $load.clients
+      rules: $contracts.rules
+
+  - id: priced
+    block: decide_and_price
+    settings:
+      use_agent: true
+      max_agent_cases: 30
+    inputs:
+      candidates: $events.candidates
+      rules: $contracts.rules
+      fault_notices: $events.fault_notices
+      graph_data: $load.graph_data
+
+  - id: route
+    block: route_and_report
+    inputs:
+      decisions: $priced.decisions
+      auto_add_limit_inr: $load.auto_add_limit_inr
+
+results:
+  lines: $route.lines

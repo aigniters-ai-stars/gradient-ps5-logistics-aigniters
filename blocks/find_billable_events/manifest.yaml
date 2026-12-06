@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=../../contract/manifest.schema.json
+name: find_billable_events
+version: 1.0.0
+description: >
+  Finds candidate billable 3PL events across task_log, dock_events, storage, and
+  supervisor_notes (supporting keyword, model, and model_with_clauses modes for
+  note extraction), plus extracts warehouse-fault notices and sanitizes prompt
+  injections.
+use_when:
+  - Detecting candidate unbilled extra-work events before contract adjudication.
+not_for:
+  - Calculating final INR charges or auto-add routing.
+inputs:
+  - name: clients
+    type: list[ClientIn]
+  - name: rules
+    type: list[RuleIn]
+outputs:
+  - name: candidates
+    type: list[CandidateEvent]
+  - name: fault_notices
+    type: list[FaultNotice]
+  - name: note_decisions
+    type: list[NoteDecision]
+  - name: summary
+    type: str
+data_needed:
+  - clean.task_log
+  - clean.dock_events
+  - clean.storage
+  - clean.supervisor_notes
+writes: []
+needs_approval: false
+settings:
+  note_method:
+    default: model_with_clauses
+    description: keyword, model, or model_with_clauses (falls back to keyword offline).
+  batch_size:
+    default: 20
+  max_model_batches:
+    default: 25
+  enable_injection_guardrail:
+    default: true
+use_case_types:
+  - process_automation
+  - analytics_automation
