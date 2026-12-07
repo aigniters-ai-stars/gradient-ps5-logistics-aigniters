@@ -13,6 +13,8 @@ Stage 4 of the 3PL billing pipeline:
 
 from __future__ import annotations
 
+import re
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -174,7 +176,11 @@ def _matching_rules(
 
 
 def _compute_charge(qty: float, rule: RuleIn) -> float:
-    return round(max(qty * rule.rate, rule.minimum_charge), 2)
+    raw = max(
+        Decimal(str(qty)) * Decimal(str(rule.rate)),
+        Decimal(str(rule.minimum_charge)),
+    )
+    return float(raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
@@ -188,11 +194,25 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
     ) -> BlockResult[DecidePriceOutput]:
         settings = DecidePriceSettings.model_validate(ctx.settings)
 
-        # 1. Existing billed source_refs from DuckDB
+        # 1. Existing billed source_refs from DuckDB (+ pallets named in billed repeating notes)
         billed_rows = ctx.store.query(
             "SELECT DISTINCT source_ref FROM clean.invoice_lines"
         )
         already_billed = {str(r["source_ref"]) for r in billed_rows}
+        billed_pallets: set[str] = set()
+        billed_note_ids = [
+            ref.split(":", 1)[1] for ref in already_billed if ref.startswith("note:")
+        ]
+        if billed_note_ids:
+            note_rows = ctx.store.query(
+                "SELECT note_id, text FROM clean.supervisor_notes"
+            )
+            billed_note_set = set(billed_note_ids)
+            pal_re = re.compile(r"\b(?:PAL|P)[A-Z0-9_]*\d+\b")
+            for nr in note_rows:
+                if str(nr["note_id"]) in billed_note_set:
+                    for pm in pal_re.findall(str(nr["text"])):
+                        billed_pallets.add(pm)
 
         # 2. Index warehouse fault notices by pallet_id and trailer_id
         fault_by_pallet: dict[str, list[FaultNoticeIn]] = {}
@@ -278,7 +298,13 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
 
             if decided is None:
                 decided = self._adjudicate_with_rules(
-                    primary, all_refs, extra_ev, matching, faults, already_billed
+                    primary,
+                    all_refs,
+                    extra_ev,
+                    matching,
+                    faults,
+                    already_billed,
+                    billed_pallets,
                 )
 
             decisions.append(decided)
@@ -359,6 +385,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         matching: list[RuleIn],
         faults: list[FaultNoticeIn],
         already_billed: set[str],
+        billed_pallets: set[str] | None = None,
     ) -> PricedDecision:
         ev = [
             Evidence(
@@ -369,7 +396,12 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
             *extra_ev,
         ]
 
-        if any(ref in already_billed for ref in all_refs):
+        is_billed = any(ref in already_billed for ref in all_refs) or (
+            bool(c.pallet_id)
+            and billed_pallets is not None
+            and c.pallet_id in billed_pallets
+        )
+        if is_billed:
             return PricedDecision(
                 event_ref=c.event_ref,
                 source_refs=all_refs,

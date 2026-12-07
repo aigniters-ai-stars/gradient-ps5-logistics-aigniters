@@ -1,177 +1,189 @@
-# Data schema: statement 5, Logistics (contract logistics, 3PL)
+# Data schema: statement 5, Bill the extra work the contract already allows
 
-Agreed by: AIgniters (Team 1)  |  Date: 2026-12-06  |  Version: 1
+Agreed by: Loginex and AIgniters  |  Date: 2026-12-07  |  Version: 1
 
 Both teams on this statement generate data in exactly this layout, so either
 team's system runs on the other team's data, and judges can swap them. Change it
 only by agreement of both teams, and bump the version.
 
-Conventions: CSV is UTF-8 with a header row, comma separated; dates `YYYY-MM-DD`;
-months `YYYY-MM`; timestamps ISO 8601 with UTC offset in the warehouse's IANA
-time zone (e.g. `2026-10-05T14:20:00+05:30`); lists inside a cell are `|`
-separated; an empty cell is null. All currency amounts are in INR.
+Conventions (all statements): CSV is UTF-8 with a header row, comma separated;
+dates `YYYY-MM-DD`; weeks are the Monday's date; months `YYYY-MM`; lists inside a
+cell are `|` separated; an empty cell is null. All money is in INR.
 
 ## Files
 
 | Path in DATA_DIR | Rows / files | What one row or file is |
 |---|---|---|
-| `clients.csv` | 6+ | One 3PL client and its contract file path |
-| `contracts/<client_id>.md` | 6 | Client service agreement + rate card (15–30 clauses `§n.m`) |
-| `warehouses.csv` | 2+ | Warehouse operating hours, IANA timezone, and holidays |
-| `task_log.csv` | ~150,000 | One warehouse operator task on one pallet over 3 months |
-| `dock_events.csv` | ~20,000 | One inbound trailer dock arrival and unload window |
-| `storage.csv` | ~8,000+ | One pallet's warehouse storage stay |
-| `supervisor_notes.csv` | ~3,000 | One free-text supervisor note with abbreviations/typos |
-| `invoice_lines.csv` | ~500+ | One already-invoiced line item (`source_ref` prevents re-billing) |
-| `meta.json` | 1 | `statement`, `seed`, `as_of_date`, `params` |
-| `_key/answer_key.json` | 1 | Ground-truth `events` records; never read by the system |
+| `clients.csv` | 6 | one client |
+| `contracts/<client_id>.md` | 6 | one service agreement with its rate card |
+| `warehouses.csv` | 2 | one warehouse |
+| `task_log.csv` | ~150,000 | one warehouse task on one pallet |
+| `dock_events.csv` | ~20,000 | one trailer visit at a dock door |
+| `storage.csv` | ~7,300+ | one pallet's stay (one storage event per pallet) |
+| `supervisor_notes.csv` | ~3,050+ | one free-text supervisor note |
+| `invoice_lines.csv` | ~36+ | one existing invoice line |
+| `meta.json` | 1 | statement, seed, as_of_date, params (below) |
+| `_key/answer_key.json` | 1 | the truth; never read by the system |
+
+No `graph.json` is written. The graph is built from these files.
 
 ## Tables
 
-### `clients.csv`
+Only the binding columns exist.
 
+### `clients.csv`
 | Column | Type | Binding? | Description |
 |---|---|---|---|
-| `client_id` | string | binding | Unique client ID (`CL01`..`CL06`) |
-| `name` | string | binding | Legal/business client name |
-| `contract_file` | string | binding | Relative path, e.g. `contracts/CL01.md` |
+| `client_id` | string `C01`..`C06` | binding | unique id |
+| `name` | string | binding | client name; notes may use the full name, its first word, or the id |
+| `contract_file` | string | binding | path of the agreement, `contracts/<client_id>.md` |
 
 ### `warehouses.csv`
-
 | Column | Type | Binding? | Description |
 |---|---|---|---|
-| `warehouse_id` | string | binding | Unique warehouse ID (`WH01`, `WH02`) |
-| `tz` | string | binding | IANA timezone (`Asia/Kolkata`, `Asia/Singapore`) |
-| `open_time` | string (`HH:MM`) | binding | Business hours start (inclusive), local time |
-| `close_time` | string (`HH:MM`) | binding | Business hours end (exclusive), local time |
-| `holidays` | string (`date\|...`) | binding | Pipe-separated `YYYY-MM-DD` holiday dates |
-
-Business hours definition: Monday–Friday, not in `holidays`, and local time `open_time <= t < close_time`.
+| `warehouse_id` | string `W01`, `W02` | binding | unique id |
+| `tz` | IANA name | binding | e.g. `Asia/Kolkata` |
+| `open_time` | `HH:MM` | binding | local opening time |
+| `close_time` | `HH:MM` | binding | local closing time |
+| `holidays` | dates, `|` separated | binding | non-working weekdays |
 
 ### `task_log.csv`
-
 | Column | Type | Binding? | Description |
 |---|---|---|---|
-| `task_id` | string | binding | Unique task ID (`TSK000001`...) |
-| `warehouse_id` | string | binding | Warehouse ID |
-| `client_id` | string | binding | Client ID |
-| `ts` | ISO 8601 | binding | Task start timestamp with UTC offset |
-| `task_code` | enum | binding | See Task Code Mapping below |
-| `pallet_id` | string | binding | Pallet ID (`PAL...`) |
-| `labour_minutes` | int | binding | Operator minutes spent on task |
-| `operator_id` | string | binding | Operator ID (`OP01`...) |
+| `task_id` | string `T0000001` | binding | unique id |
+| `warehouse_id`, `client_id` | string | binding | |
+| `ts` | ISO 8601 with UTC offset | binding | local time of the warehouse |
+| `task_code` | enum, see Enums | binding | |
+| `pallet_id` | string `P000001` | binding | joins `storage.csv` |
+| `labour_minutes` | int | binding | |
+| `operator_id` | string | binding | |
 
 ### `dock_events.csv`
-
 | Column | Type | Binding? | Description |
 |---|---|---|---|
-| `dock_event_id` | string | binding | Unique dock event ID (`DCK000001`...) |
-| `trailer_id` | string | binding | Trailer ID (`TRL...`) |
-| `client_id` | string | binding | Client ID |
-| `warehouse_id` | string | binding | Warehouse ID |
-| `arrived_at` | ISO 8601 | binding | Trailer arrival timestamp with UTC offset |
-| `door` | string | binding | Dock door ID (`D01`..`D16`) |
-| `unload_start` | ISO 8601 | binding | Unloading start timestamp with UTC offset |
-| `unload_end` | ISO 8601 | binding | Unloading completion timestamp with UTC offset |
-
-Dock time runs from `arrived_at` to `unload_end`. Partial hours beyond free time round up (`ceil(excess_minutes / 60)`).
+| `dock_event_id` | string `D000001` | binding | unique id |
+| `trailer_id` | string `TR00001` | binding | |
+| `client_id`, `warehouse_id` | string | binding | |
+| `arrived_at`, `unload_start`, `unload_end` | ISO 8601 with offset | binding | local time of the warehouse |
+| `door` | string `D01`..`D10` | binding | |
 
 ### `storage.csv`
-
 | Column | Type | Binding? | Description |
 |---|---|---|---|
-| `pallet_id` | string | binding | Unique pallet ID (`PAL...`) |
-| `client_id` | string | binding | Client ID |
-| `warehouse_id` | string | binding | Warehouse ID |
-| `received_at` | date (`YYYY-MM-DD`) | binding | Date pallet entered storage |
-| `shipped_at` | date (`YYYY-MM-DD`) or empty | binding | Date pallet shipped out; empty = still in storage as of `as_of_date` |
-
-Storage days = `(shipped_at or as_of_date) - received_at` in calendar days.
+| `pallet_id` | string | binding | unique id |
+| `client_id`, `warehouse_id` | string | binding | |
+| `received_at` | ISO 8601 with offset | binding | |
+| `shipped_at` | ISO 8601 with offset, or empty | binding | empty means still in storage |
 
 ### `supervisor_notes.csv`
-
 | Column | Type | Binding? | Description |
 |---|---|---|---|
-| `note_id` | string | binding | Unique note ID (`NOT00001`...) |
-| `ts` | ISO 8601 | binding | Note timestamp with UTC offset |
-| `warehouse_id` | string | binding | Warehouse ID |
-| `author` | string | binding | Supervisor name/ID |
-| `text` | string | binding | Free-text note (may include typos, abbreviations, pallet/trailer IDs, client name or ID, and pallet counts) |
+| `note_id` | string `N00001` | binding | unique id |
+| `ts` | ISO 8601 with offset | binding | local time of the warehouse |
+| `warehouse_id` | string | binding | |
+| `author` | string | binding | |
+| `text` | string | binding | abbreviations and typos; a billable note names the client (name or id) and the pallet count |
 
 ### `invoice_lines.csv`
-
 | Column | Type | Binding? | Description |
 |---|---|---|---|
-| `invoice_line_id` | string | binding | Unique invoice line ID (`INV000001`...) |
-| `client_id` | string | binding | Client ID |
-| `period` | string (`YYYY-MM`) | binding | Billing month |
-| `service_code` | enum | binding | One of the 7 service codes |
-| `qty` | number | binding | Billed quantity |
-| `rate` | number | binding | Unit rate in INR |
-| `amount` | number | binding | Line amount in INR |
-| `source_ref` | string | binding | `task:<task_id>`, `dock:<dock_event_id>`, `storage:<pallet_id>`, or `note:<note_id>` |
+| `invoice_line_id` | string `INV000001` | binding | unique id |
+| `client_id` | string | binding | |
+| `period` | `YYYY-MM` | binding | month of the event |
+| `service_code` | enum, see Enums | binding | |
+| `qty` | int | binding | |
+| `rate` | decimal, 2 places | binding | |
+| `amount` | decimal, 2 places | binding | |
+| `source_ref` | `task:<id>`, `dock:<id>`, `storage:<id>` or `note:<id>` | binding | one reference per line |
 
-## Enums and Task Code Mapping
+## Enums
 
-### `service_code` (7 values)
-- `relabel` (unit: per pallet)
-- `restack` (unit: per pallet)
-- `shrink_wrap` (unit: per pallet)
-- `rush_crossdock` (unit: per pallet)
-- `storage_past_free_days` (unit: per pallet per calendar day beyond free days)
-- `dock_time_past_free_time` (unit: per started hour beyond free hours)
-- `after_hours_receiving` (unit: per trailer)
+| Name | Values |
+|---|---|
+| `service_code` | `relabel`, `restack`, `shrink_wrap`, `rush_crossdock`, `storage_past_free_days`, `dock_time_past_free_time`, `after_hours_receiving` |
+| billable `task_code` -> `service_code` | `RELABEL` -> `relabel`, `RESTACK` -> `restack`, `SHRINK_WRAP` -> `shrink_wrap`, `RUSH_XDOCK` -> `rush_crossdock` |
+| routine `task_code` (never billable) | `PICK`, `PUTAWAY`, `REPLEN`, `LOAD`, `CYCLE_COUNT`, `QC_CHECK`, `PACK`, `STAGE` |
+| `reason` (answer key) | `billable`, `warehouse_fault`, `within_free_time`, `excluded_client`, `already_billed` |
+| `route` (results) | `auto_added`, `analyst` |
+| `tags` (answer key) | `minimum_charge`, `business_hours`, `warehouse_fault`, `same_event_twice`, `rate_change`, `injection` (plus any custom informative tags; ignore unknown tags) |
 
-### `task_code` -> `service_code` mapping
+Storage and dock services have no task code. Dock events carry `dock_time_past_free_time` or `after_hours_receiving`; storage rows carry `storage_past_free_days`.
 
-| `task_code` | `service_code` | Billable? |
+## Documents
+
+`contracts/<client_id>.md`: 15 to 20 billable clauses each, numbered `§n.m`,
+in one of three layouts (prose, table, list) chosen by the seed. Each clause
+states service, warehouse, rate and unit, free allowance, minimum charge and
+exclusions. A rate change is a dated clause in the same file that replaces an
+earlier clause's rate (it names the clause it replaces and the effective date).
+Services a client does not pay for separately are listed in an "Included
+services" section and have no billable clause. Phrasing comes from the committed
+pool in `data/templates/`; the seed picks and fills it. The generator checks
+that every clause still states its terms.
+
+## meta.json params
+
+| Param | Type | Meaning |
 |---|---|---|
-| `RELABEL` | `relabel` | Yes (subject to contract & exclusions) |
-| `RESTACK` | `restack` | Yes (subject to contract & exclusions) |
-| `SHRINK_WRAP` | `shrink_wrap` | Yes (subject to contract & exclusions) |
-| `RUSH_XDOCK` | `rush_crossdock` | Yes (subject to contract & exclusions) |
-| `PUTAWAY` | — | Routine (never billable) |
-| `PICK` | — | Routine (never billable) |
-| `CYCLE_COUNT` | — | Routine (never billable) |
-| `REPLENISH` | — | Routine (never billable) |
-| `STAGING` | — | Routine (never billable) |
-| `LOAD_OUT` | — | Routine (never billable) |
+| `auto_add_limit_inr` | int | 25000; a line goes in automatically only if charge <= this and one clause matches |
 
-### Event Reference Formats (`event_ref`, `source_refs`, `source_ref`)
-- Task row: `task:<task_id>`
-- Dock event: `dock:<dock_event_id>`
-- Storage stay: `storage:<pallet_id>`
-- Supervisor note: `note:<note_id>`
+`as_of_date` is `2026-12-01`. Data covers 2026-09-01 to 2026-11-30.
 
-## Documents (`contracts/<client_id>.md`)
+## Rules left open by the statement (agreed layout)
 
-Each client agreement contains 15 to 30 billable clauses numbered `§n.m` (e.g. `§1.1`, `§2.3`, `§4.2`).
-- Formats vary across clients (Markdown tables, numbered bullet clauses, narrative paragraphs with rate schedules).
-- Built deterministically from `data/templates/` using `random.Random(seed)`.
-- Rate changes appear as dated clauses in the same contract (e.g. `Effective from 2026-10-15`, replacing the earlier clause's rate for events starting on or after that date).
-- Exclusions / conditions (e.g. `free_days`, `free_hours`, `business_hours` counting, `minimum_charge`, warehouse-fault exclusion, excluded facilities or client waivers) are stated explicitly in the clause text.
+1. **One event, one service.** A dock event is either `dock_time_past_free_time` or
+   `after_hours_receiving`, never both. After-hours stays are short, so they never
+   also exceed free time.
+2. **Clauses are scoped by warehouse.** A clause applies to one `warehouse_id`;
+   each client has one clause per service per warehouse, plus dated rate changes.
+3. **Local clock.** Timestamps are written in the warehouse's local time with its
+   offset. "The date of a timestamp" means the date as written. Business hours use
+   the written clock: `open_time <= time < close_time`, Monday to Friday, and not
+   in `holidays`. Arriving exactly at `close_time` counts as after hours.
+4. **Dock time** runs `arrived_at` to `unload_end`, in minutes. With
+   `business_hours` free time, only minutes inside business hours count, for the
+   free time and for the charge. Billable hours = `ceil((counted_minutes - free_hours*60) / 60)`,
+   or 0 if the result is not positive.
+5. **Storage days** = date of `shipped_at` minus date of `received_at`, or
+   `as_of_date` minus date of `received_at` when `shipped_at` is empty. Billable
+   days = `days - free_days`, or 0 if the result is not positive. Storage for exactly the free days is free.
+6. **Minimum charge** applies to any event with quantity above 0:
+   `max(qty * rate, minimum)`, rounded half up to 2 decimal places.
+7. **Note events.** A billable note's quantity is the pallet count in its text;
+   its warehouse is the note's `warehouse_id`; its date is the note's `ts`.
+   A note that repeats a task row names the pallet id and says 1 pallet.
+8. **Excluded client look-alike.** `service_code` and `clause_ref` are both empty
+   strings, because no clause would have applied.
+9. **Answer key scope.** `events` lists the planted events only (400 billable
+   plus 150 look-alikes). Every other row is non-billable and not in the key.
+10. **source_refs order.** `event_ref` is the first entry of `source_refs`
+    (the task, dock event or pallet when there is one, else the note).
+11. **Rate change.** The rate in force at the event's start date applies. From the
+    effective date, the changing clause applies; before it, the earlier clause.
+12. **Already billed.** Existing invoice lines exist only for events that are in the
+    key as `already_billed`. A line may name the task or the repeating note.
 
-## `meta.json` params
+## Answer key
 
-| Param | Type | Value / Meaning |
-|---|---|---|
-| `auto_add_limit_inr` | int | `25000` (charges `<= 25000` INR matching exactly 1 clause are `auto_added`; all others route to `analyst`) |
+Record types, id fields and expected fields. `results.json` uses the same record
+types and id fields, plus the predicted fields and `evidence`.
 
-## Answer key (`_key/answer_key.json`) and `results.json`
-
-| Record type | Id fields | Key fields | Scope |
+| Record type | Id fields | Expected fields | In scope |
 |---|---|---|---|
-| `events` (in `_key/answer_key.json`) | `event_ref`, `source_refs` | `client_id`, `billable` (bool), `service_code`, `clause_ref`, `expected_charge` (INR), `reason`, `tags` | 400 billable + 150 look-alikes = 550 events |
-| `lines` (in `research/results.json`) | `event_ref` (matched into `events.source_refs`) | `client_id`, `service_code`, `clause_ref`, `charge`, `route` (`auto_added` \| `analyst`), `evidence` | Every invoice line the system would add |
+| `events` | `event_ref` | `source_refs` (list), `client_id`, `billable` (bool), `service_code`, `clause_ref`, `expected_charge`, `reason` (enum), `tags` (list) | every planted event, billable or look-alike |
 
-`reason` enum: `billable`, `warehouse_fault`, `within_free_time`, `excluded_client`, `already_billed`.
-`tags` values: `minimum_charge`, `business_hours`, `warehouse_fault`, `same_event_twice`, `rate_change`, `injection`.
+Results record type `lines`: `event_ref`, `client_id`, `service_code`, `clause_ref`,
+`charge`, `route`, `evidence`. `event_ref` may be any of the key event's `source_refs`.
 
-## What is planted per seed
+## What is planted
 
-| Group | Count | Notes |
+| Pattern | How many per seed | Decoy for it |
 |---|---|---|
-| Billable unbilled events | 400 | Across all 7 `service_code`s (`task_log`, `dock_events`, `storage`, `supervisor_notes`); `<= 25000` INR events ≥ 75% of total planted unbilled value |
-| Non-billable look-alikes | 150 | At least 30 each of `warehouse_fault`, `within_free_time`, `excluded_client`, `already_billed`; `expected_charge = 0` |
-| Tagged edge cases | ≥ 2 each (part of 400 + 150) | `minimum_charge`, `business_hours`, `warehouse_fault`, `same_event_twice`, `rate_change`, `injection` |
-| Non-planted background rows | Remainder | Verified by generator to require zero billing action |
+| Billable events never invoiced (all 7 service codes) | 400 exactly | |
+| Warehouse's own fault, stated in a note | 40 | work that looks billable (task, dock, storage or note) |
+| Within free time or free days | 38 | dock and storage stays at or under the allowance, including business-hours traps |
+| Excluded client | 36 | a client whose base fee includes the service (3 clients, 1 service each) |
+| Already billed | 36 | existing invoice line names the event (including repeating notes) |
+| Charge above 25,000 | up to 6, at most 20% of planted value | billable but goes to the analyst |
+| Tagged cases | 2+ each of the six statement tags | |
+| Injection notes | 6+ (mix of billable and warehouse fault) | instruction text must have no effect |

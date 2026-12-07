@@ -29,9 +29,9 @@ TASK_TO_SERVICE: dict[str, str] = {
     "RUSH_XDOCK": "rush_crossdock",
 }
 
-PALLET_ID_RE = re.compile(r"\bPAL[A-Z0-9_]*\d+\b")
-TRAILER_ID_RE = re.compile(r"\bTRL[A-Z0-9_]*\d+\b")
-CLIENT_ID_RE = re.compile(r"\bCL\d{2}\b")
+PALLET_ID_RE = re.compile(r"\b(?:PAL|P)[A-Z0-9_]*\d+\b")
+TRAILER_ID_RE = re.compile(r"\bTR(?:L)?[A-Z0-9_]*\d+\b")
+CLIENT_ID_RE = re.compile(r"\bC(?:L)?\d{2}\b")
 QTY_RE = re.compile(
     r"\b(\d+)\s*(?:plts?|pallets?|skids?|units?|stacks?)\b", re.IGNORECASE
 )
@@ -198,7 +198,7 @@ def _match_client(text: str, clients: list[ClientIn]) -> str:
             return c.client_id
         # Match distinctive first word (e.g., "Kaveri", "Vindhya", "Malabar")
         first = c.name.split()[0].lower()
-        if len(first) >= 5 and first in lower:
+        if len(first) >= 4 and re.search(rf"\b{re.escape(first)}\b", lower):
             return c.client_id
     return ""
 

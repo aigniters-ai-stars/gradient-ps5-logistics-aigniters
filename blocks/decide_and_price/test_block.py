@@ -29,7 +29,17 @@ def _store() -> Store:
                 "rate": 200.0,
                 "amount": 1200.0,
                 "source_ref": "task:TSK_BILLED",
-            }
+            },
+            {
+                "invoice_line_id": "INV2",
+                "client_id": "CL01",
+                "period": "2026-10",
+                "service_code": "relabel",
+                "qty": 1.0,
+                "rate": 200.0,
+                "amount": 1200.0,
+                "source_ref": "note:N_BILLED_REP",
+            },
         ],
     )
     store.write_query("clean.invoice_lines", "SELECT * FROM raw.invoice_lines")
@@ -68,7 +78,13 @@ def _store() -> Store:
                 "warehouse_id": "WH01",
                 "note_date": "2026-10-20",
                 "text": "Confirmed relabel on PAL1",
-            }
+            },
+            {
+                "note_id": "N_BILLED_REP",
+                "warehouse_id": "WH01",
+                "note_date": "2026-10-20",
+                "text": "Repeating note for P000999",
+            },
         ],
     )
     store.write_query("clean.supervisor_notes", "SELECT * FROM raw.supervisor_notes")
@@ -145,6 +161,18 @@ def test_dedup_rate_change_fault_already_billed_and_agent() -> None:
             event_date="2026-10-20",
             pallet_id="PAL2",
         ),
+        # 3b: task whose repeating note was already billed
+        CandidateIn(
+            event_ref="task:T_REP_BILLED",
+            source_type="task",
+            source_id="T_REP_BILLED",
+            client_id="CL01",
+            warehouse_id="WH01",
+            service_code="relabel",
+            qty=1.0,
+            event_date="2026-10-20",
+            pallet_id="P000999",
+        ),
         # 4: warehouse fault on PAL_FLT -> sent to agent
         CandidateIn(
             event_ref="task:TSK_FLT",
@@ -206,9 +234,9 @@ def test_dedup_rate_change_fault_already_billed_and_agent() -> None:
     )
 
     by_ref = {d.event_ref: d for d in out.decisions}
-    assert len(out.decisions) == 4  # same_event_twice merged!
+    assert len(out.decisions) == 5  # same_event_twice merged!
     assert out.billable_count == 1
-    assert out.rejected_count == 3
+    assert out.rejected_count == 4
     assert out.agent_cases_used == 1
 
     assert by_ref["task:TSK1"].clause_ref == "§8.1"
@@ -216,6 +244,7 @@ def test_dedup_rate_change_fault_already_billed_and_agent() -> None:
     assert set(by_ref["task:TSK1"].source_refs) == {"task:TSK1", "note:NOT_DUP"}
 
     assert by_ref["task:TSK_BILLED"].reason == "already_billed"
+    assert by_ref["task:T_REP_BILLED"].reason == "already_billed"
     assert by_ref["task:TSK_FLT"].reason == "warehouse_fault"
     assert by_ref["task:TSK_FLT"].decided_by == "agent"
     assert by_ref["task:TSK_EXC"].reason == "excluded_client"

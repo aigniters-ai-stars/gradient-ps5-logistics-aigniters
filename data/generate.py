@@ -1,5 +1,6 @@
 """Synthetic data generator for Problem Statement 5: Logistics (contract logistics, 3PL).
 
+Aligned with the shared Loginex + AIgniters data/SCHEMA.md:
     make data SEED=42 OUT=data/out
 
 Generates:
@@ -17,6 +18,7 @@ import math
 import random
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -30,31 +32,37 @@ AUTO_ADD_LIMIT_INR = 25000
 
 N_TASK_ROWS = 150_000
 N_DOCK_ROWS = 20_000
-N_STORAGE_ROWS = 8_000
-N_NOTE_ROWS = 3_000
-N_HIST_INVOICES = 500
+N_STORAGE_ROWS = 7_500
+N_NOTE_ROWS = 3_050
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 CLIENTS = [
-    ("CL01", "Kaveri Consumer Goods Pvt Ltd"),
-    ("CL02", "Deccan Auto Components Ltd"),
-    ("CL03", "Vindhya Pharma Logistics"),
-    ("CL04", "Malabar Fresh Foods Pvt Ltd"),
-    ("CL05", "Aravalli Textiles & Apparel"),
-    ("CL06", "Sahyadri Electronics India"),
+    ("C01", "Kaveri Consumer Goods Pvt Ltd"),
+    ("C02", "Deccan Auto Components Ltd"),
+    ("C03", "Vindhya Pharma Logistics"),
+    ("C04", "Malabar Fresh Foods Pvt Ltd"),
+    ("C05", "Aravalli Textiles & Apparel"),
+    ("C06", "Sahyadri Electronics India"),
 ]
+
+# 3 clients, 1 included/excluded service each (covered under base fee)
+INCLUDED_BY_CLIENT: dict[str, set[str]] = {
+    "C02": {"rush_crossdock"},
+    "C04": {"after_hours_receiving"},
+    "C06": {"dock_time_past_free_time"},
+}
 
 WAREHOUSE_SPECS = [
     {
-        "warehouse_id": "WH01",
+        "warehouse_id": "W01",
         "tz": "Asia/Kolkata",
         "open_time": "08:00",
         "close_time": "20:00",
         "holidays": ["2026-09-17", "2026-10-02", "2026-11-12"],
     },
     {
-        "warehouse_id": "WH02",
+        "warehouse_id": "W02",
         "tz": "Asia/Singapore",
         "open_time": "08:30",
         "close_time": "18:30",
@@ -80,12 +88,14 @@ SERVICE_TO_TASK_CODE = {
 }
 
 ROUTINE_TASK_CODES = (
-    "PUTAWAY",
     "PICK",
+    "PUTAWAY",
+    "REPLEN",
+    "LOAD",
     "CYCLE_COUNT",
-    "REPLENISH",
-    "STAGING",
-    "LOAD_OUT",
+    "QC_CHECK",
+    "PACK",
+    "STAGE",
 )
 
 SERVICE_UNITS = {
@@ -96,14 +106,6 @@ SERVICE_UNITS = {
     "storage_past_free_days": "per pallet per calendar day",
     "dock_time_past_free_time": "per started hour",
     "after_hours_receiving": "per trailer",
-}
-
-EXCLUDED_CLIENT_ID = "CL06"
-EXCLUDED_WAREHOUSE_ID = "WH02"
-EXCLUDED_SERVICES = {
-    "rush_crossdock",
-    "dock_time_past_free_time",
-    "after_hours_receiving",
 }
 
 SUPERVISOR_AUTHORS = [
@@ -203,7 +205,6 @@ def _build_warehouses(
     ]
     for spec in WAREHOUSE_SPECS:
         holidays = list(spec["holidays"])
-        # Add one seed-varying weekday holiday so holiday schedules vary by seed.
         picked = rng.choice(extra_pool).isoformat()
         if picked not in holidays:
             holidays.append(picked)
@@ -235,7 +236,7 @@ def _build_warehouses(
 
 
 def _build_clauses(rng: random.Random) -> dict[str, list[Clause]]:
-    """Build 16–18 structured, non-overlapping clauses per client."""
+    """Build 15–18 structured, non-overlapping clauses per client."""
     base_ranges = {
         "relabel": (160, 260),
         "restack": (280, 420),
@@ -248,21 +249,16 @@ def _build_clauses(rng: random.Random) -> dict[str, list[Clause]]:
     by_client: dict[str, list[Clause]] = {}
     for c_idx, (cid, _) in enumerate(CLIENTS):
         clauses: list[Clause] = []
+        included = INCLUDED_BY_CLIENT.get(cid, set())
         rate_change_date = date(2026, 10, rng.randint(12, 20))
-        # Clients CL01, CL03, CL05 use business_hours for dock free time; others wall-clock.
         use_biz_hours = c_idx % 2 == 0
-        # Clients CL01, CL02, CL04 have minimum charges on task rework clauses.
         has_min_charge = c_idx in (0, 1, 3)
 
         for s_idx, svc in enumerate(SERVICE_CODES, start=1):
+            if svc in included:
+                continue
             lo, hi = base_ranges[svc]
-            for w_idx, wid in enumerate(("WH01", "WH02"), start=1):
-                if (
-                    cid == EXCLUDED_CLIENT_ID
-                    and wid == EXCLUDED_WAREHOUSE_ID
-                    and svc in EXCLUDED_SERVICES
-                ):
-                    continue
+            for w_idx, wid in enumerate(("W01", "W02"), start=1):
                 rate = float(rng.randrange(lo, hi + 1, 10))
                 free = 0
                 if svc == "storage_past_free_days":
@@ -273,7 +269,7 @@ def _build_clauses(rng: random.Random) -> dict[str, list[Clause]]:
                 if has_min_charge and svc in ("relabel", "restack", "shrink_wrap"):
                     min_chg = float(rng.choice([1200, 1500, 1800]))
                 elif svc == "after_hours_receiving":
-                    min_chg = rate  # per trailer flat/minimum
+                    min_chg = rate
                 clauses.append(
                     Clause(
                         clause_ref=f"§{s_idx}.{w_idx}",
@@ -290,19 +286,20 @@ def _build_clauses(rng: random.Random) -> dict[str, list[Clause]]:
                     )
                 )
 
-        # Add 4 dated rate-change clauses (§8.1..§8.4) so each contract has 15–18 clauses.
-        rc_targets = [
-            ("relabel", "WH01", 1.15),
-            ("restack", "WH02" if cid != EXCLUDED_CLIENT_ID else "WH01", 1.12),
-            ("storage_past_free_days", "WH01", 1.20),
-            ("dock_time_past_free_time", "WH01", 1.10),
+        # Add 4 dated rate-change clauses (§8.1..§8.4) on non-included services.
+        rc_candidates = [
+            ("relabel", "W01", 1.15),
+            ("restack", "W02", 1.12),
+            ("storage_past_free_days", "W01", 1.20),
+            ("dock_time_past_free_time", "W01", 1.10),
+            ("shrink_wrap", "W02", 1.15),
         ]
-        if cid == EXCLUDED_CLIENT_ID:
-            # Keep distinct (warehouse, service) pairs for CL06 rate changes.
-            rc_targets[1] = ("shrink_wrap", "WH01", 1.12)
-            rc_targets.append(("restack", "WH02", 1.15))
-
-        for rc_idx, (svc, wid, mult) in enumerate(rc_targets, start=1):
+        rc_added = 0
+        for svc, wid, mult in rc_candidates:
+            if rc_added >= 4:
+                break
+            if svc in included:
+                continue
             orig = next(
                 c
                 for c in clauses
@@ -313,9 +310,10 @@ def _build_clauses(rng: random.Random) -> dict[str, list[Clause]]:
             new_rate = float(round(orig.rate * mult / 5.0) * 5.0)
             if new_rate == orig.rate:
                 new_rate += 15.0
+            rc_added += 1
             clauses.append(
                 Clause(
-                    clause_ref=f"§8.{rc_idx}",
+                    clause_ref=f"§8.{rc_added}",
                     client_id=cid,
                     warehouse_id=wid,
                     service_code=svc,
@@ -343,7 +341,6 @@ def _active_clause(
     ]
     if not candidates:
         return None
-    # Rate-change clause supersedes an earlier clause from its effective_from date.
     candidates.sort(key=lambda c: (c.effective_from, c.replaces_clause is not None))
     return candidates[-1]
 
@@ -365,13 +362,14 @@ def _render_contract(
         f"**General Fault Exclusion:** {exclusion_note}",
         "",
     ]
-    if cid == EXCLUDED_CLIENT_ID:
+    included = sorted(INCLUDED_BY_CLIENT.get(cid, set()))
+    if included:
         header += [
-            "## Client Scope Exclusions",
-            f"- **Excluded Operations ({cid} at {EXCLUDED_WAREHOUSE_ID}):** Services "
-            "`rush_crossdock`, `dock_time_past_free_time`, and `after_hours_receiving` "
-            f"at warehouse `{EXCLUDED_WAREHOUSE_ID}` are covered under an all-inclusive "
-            "pilot waiver and are **excluded from extra billing** (INR 0).",
+            "## Included services",
+            f"Under {cname}'s base management fee, the following services are "
+            "included at no separate charge across all warehouses: "
+            + ", ".join(f"`{s}`" for s in included)
+            + ".",
             "",
         ]
 
@@ -405,39 +403,14 @@ def _render_contract(
                 f"{SERVICE_UNITS[c.service_code]} | {c.rate:.2f} | {c.free_allowance} | "
                 f"{c.minimum_charge:.2f} | {'; '.join(cond)} |"
             )
-    elif style == "clauses":
-        body += ["## Section 1–7: Service Clauses", ""]
+    elif style == "list":
+        body += ["## Rate Card Clauses", ""]
         for c in base_clauses:
             intro = rng.choice(phrases["clause_intros"][c.service_code])
-            parts = [
-                f"### {c.clause_ref} `{c.service_code}` ({c.warehouse_id})",
-                intro,
-                f"- **Rate:** INR {c.rate:.2f} ({SERVICE_UNITS[c.service_code]})",
-                f"- **Free allowance:** {c.free_allowance}",
-                f"- **Minimum charge:** INR {c.minimum_charge:.2f}",
+            extra = [
+                f"free allowance: {c.free_allowance}",
+                f"minimum charge: INR {c.minimum_charge:.2f}",
             ]
-            if c.business_hours:
-                parts.append(
-                    "- **Counting rule:** `business_hours` only (open_time to close_time, non-holiday weekdays)."
-                )
-            if c.service_code == "after_hours_receiving":
-                parts.append(
-                    "- **Trigger:** `arrived_at` outside warehouse `business_hours`."
-                )
-            parts.append(
-                "- **Exclusion:** Warehouse staff or equipment fault (`warehouse_fault`) is not billable."
-            )
-            parts.append("")
-            body.extend(parts)
-    else:  # hybrid
-        body += ["## Part I: Handling & Storage Terms", ""]
-        for c in base_clauses:
-            intro = rng.choice(phrases["clause_intros"][c.service_code])
-            extra = []
-            if c.free_allowance:
-                extra.append(f"free allowance: {c.free_allowance}")
-            if c.minimum_charge > 0:
-                extra.append(f"minimum charge: INR {c.minimum_charge:.2f}")
             if c.business_hours:
                 extra.append("counted in `business_hours` only")
             if c.service_code == "after_hours_receiving":
@@ -448,8 +421,29 @@ def _render_contract(
                 f"INR {c.rate:.2f} {SERVICE_UNITS[c.service_code]} ({'; '.join(extra)}). {intro}"
             )
         body.append("")
+    else:  # prose
+        body += ["## Commercial Clauses", ""]
+        for c in base_clauses:
+            intro = rng.choice(phrases["clause_intros"][c.service_code])
+            biz_txt = (
+                " Free time is counted in business_hours only (open_time to close_time on non-holiday weekdays)."
+                if c.business_hours
+                else ""
+            )
+            ah_txt = (
+                " Applies when arrived_at falls outside warehouse business_hours."
+                if c.service_code == "after_hours_receiving"
+                else ""
+            )
+            body.append(
+                f"{c.clause_ref} covers `{c.service_code}` at warehouse {c.warehouse_id}. "
+                f"{intro} Rate is INR {c.rate:.2f} {SERVICE_UNITS[c.service_code]}, "
+                f"with free allowance: {c.free_allowance} and minimum charge: INR {c.minimum_charge:.2f}."
+                f"{biz_txt}{ah_txt} Excludes warehouse_fault."
+            )
+            body.append("")
 
-    body += ["", "## Dated Rate Amendments (Rate Changes)", ""]
+    body += ["", "## Dated Rate Amendments", ""]
     for c in rc_clauses:
         cond = []
         if c.free_allowance:
@@ -463,12 +457,10 @@ def _render_contract(
             f"- **{c.clause_ref}** — Effective from `{c.effective_from.isoformat()}`, "
             f"replaces `{c.replaces_clause}` for `{c.service_code}` at `{c.warehouse_id}`: "
             f"new rate **INR {c.rate:.2f}** {SERVICE_UNITS[c.service_code]}{cond_str}. "
-            "Applies to the whole event based on event start timestamp."
+            "Applies to the whole event based on event start date."
         )
 
     text = "\n".join([*header, *body]) + "\n"
-
-    # Generator check: verify every clause and its terms appear in the rendered contract.
     for c in clauses:
         assert c.clause_ref in text, f"{cid}: missing {c.clause_ref}"
         assert c.service_code in text, f"{cid}: missing {c.service_code}"
@@ -479,7 +471,11 @@ def _render_contract(
 
 
 def _charge(qty: int | float, clause: Clause) -> float:
-    return round(max(qty * clause.rate, clause.minimum_charge), 2)
+    raw = max(
+        Decimal(str(qty)) * Decimal(str(clause.rate)),
+        Decimal(str(clause.minimum_charge)),
+    )
+    return float(raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def _pick_business_dt(
@@ -501,7 +497,6 @@ def _pick_business_dt(
 def _pick_after_hours_dt(rng: random.Random, wh: Warehouse, day: date) -> datetime:
     mode = rng.choice(["early", "late", "weekend_or_holiday"])
     if mode == "weekend_or_holiday":
-        # Pick nearest Saturday/Sunday or holiday within range.
         for shift in range(8):
             cand = min(END_DATE, day + timedelta(days=shift))
             if not wh.is_business_day(cand):
@@ -515,6 +510,10 @@ def _pick_after_hours_dt(rng: random.Random, wh: Warehouse, day: date) -> dateti
         return base - timedelta(minutes=rng.randint(25, 180))
     base = datetime.combine(day, wh.close_t, tzinfo=wh.tz)
     return base + timedelta(minutes=rng.randint(15, 180))
+
+
+def _storage_iso(day: date, wh: Warehouse) -> str:
+    return datetime.combine(day, time(10, 0), tzinfo=wh.tz).isoformat()
 
 
 def build(seed: int) -> GeneratedData:
@@ -542,10 +541,9 @@ def build(seed: int) -> GeneratedData:
         for i, (cid, cname) in enumerate(CLIENTS)
     }
 
-    # Counters for unique IDs.
     seq = {"task": 0, "dock": 0, "pallet": 0, "note": 0, "inv": 0, "trailer": 0}
 
-    def next_id(kind: str, prefix: str, width: int = 6) -> str:
+    def next_id(kind: str, prefix: str, width: int) -> str:
         seq[kind] += 1
         return f"{prefix}{seq[kind]:0{width}d}"
 
@@ -556,11 +554,10 @@ def build(seed: int) -> GeneratedData:
     invoice_rows: list[dict[str, Any]] = []
     answer_events: list[dict[str, Any]] = []
 
-    def pick_client(allow_excluded: bool = False) -> str:
-        pool = (
-            [c[0] for c in CLIENTS] if allow_excluded else [c[0] for c in CLIENTS[:5]]
-        )
-        return rng.choice(pool)
+    def eligible_clients(svc: str) -> list[str]:
+        return [
+            cid for cid, _ in CLIENTS if svc not in INCLUDED_BY_CLIENT.get(cid, set())
+        ]
 
     def pick_day(after_cutoff: bool | None = None) -> date:
         total_days = (END_DATE - START_DATE).days
@@ -573,10 +570,15 @@ def build(seed: int) -> GeneratedData:
         return START_DATE + timedelta(days=rng.randint(0, max(0, hi)))
 
     def client_label(cid: str) -> str:
-        return cid if rng.random() < 0.45 else client_names[cid]
+        r = rng.random()
+        if r < 0.40:
+            return cid
+        if r < 0.70:
+            return client_names[cid].split()[0]
+        return client_names[cid]
 
     def add_note(ts: datetime, wid: str, text: str) -> str:
-        nid = next_id("note", "NOT", 5)
+        nid = next_id("note", "N", 5)
         note_rows.append(
             {
                 "note_id": nid,
@@ -592,7 +594,7 @@ def build(seed: int) -> GeneratedData:
         cid: str,
         ts_date: date,
         svc: str,
-        qty: float,
+        qty: int,
         rate: float,
         amount: float,
         ref: str,
@@ -605,8 +607,8 @@ def build(seed: int) -> GeneratedData:
                 "period": ts_date.strftime("%Y-%m"),
                 "service_code": svc,
                 "qty": qty,
-                "rate": rate,
-                "amount": round(amount, 2),
+                "rate": f"{rate:.2f}",
+                "amount": f"{amount:.2f}",
                 "source_ref": ref,
             }
         )
@@ -627,26 +629,22 @@ def build(seed: int) -> GeneratedData:
         ("rush_crossdock", 20),
     ]
 
-    # 1a. Task-log billable events (135 events)
     min_charge_planted = 0
     same_twice_planted = 0
     rate_change_planted = 0
     high_value_planted = 0
 
     for svc, count in task_plan:
+        pool = eligible_clients(svc)
         for idx in range(count):
-            cid = pick_client()
-            wid = rng.choice(["WH01", "WH02"])
-            # Force some minimum_charge and rate_change events explicitly.
+            cid = rng.choice(pool)
+            wid = rng.choice(["W01", "W02"])
             if min_charge_planted < 8 and svc in ("relabel", "restack", "shrink_wrap"):
-                cid = rng.choice(["CL01", "CL02", "CL04"])
+                cid = rng.choice([c for c in ("C01", "C02", "C04") if c in pool])
             force_rc = None
             if rate_change_planted < 12 and svc in ("relabel", "restack"):
                 force_rc = (rate_change_planted % 2) == 1
-                if svc == "relabel":
-                    wid = "WH01"
-                elif cid != EXCLUDED_CLIENT_ID:
-                    wid = "WH02"
+                wid = "W01" if svc == "relabel" else "W02"
             day = pick_day(after_cutoff=force_rc)
             wh = wh_objs[wid]
             ts = _pick_business_dt(rng, wh, day)
@@ -655,8 +653,8 @@ def build(seed: int) -> GeneratedData:
             )
             assert clause is not None
 
-            tid = next_id("task", "TSK", 6)
-            pid = next_id("pallet", "PAL", 6)
+            tid = next_id("task", "T", 7)
+            pid = next_id("pallet", "P", 6)
             task_code = SERVICE_TO_TASK_CODE[svc]
             task_rows.append(
                 {
@@ -712,12 +710,12 @@ def build(seed: int) -> GeneratedData:
                 }
             )
 
-    # 1b. Supervisor-note-only billable events (95 events)
     injection_billable_planted = 0
     for svc, count in note_plan:
+        pool = eligible_clients(svc)
         for idx in range(count):
-            cid = pick_client()
-            wid = rng.choice(["WH01", "WH02"])
+            cid = rng.choice(pool)
+            wid = rng.choice(["W01", "W02"])
             day = pick_day()
             wh = wh_objs[wid]
             ts = _pick_business_dt(rng, wh, day)
@@ -726,22 +724,21 @@ def build(seed: int) -> GeneratedData:
             )
             assert clause is not None
 
-            # Create a few high-value (> 25k INR) notes, keeping >= 75% value <= 25k.
             if (
-                high_value_planted < 6
+                high_value_planted < 5
                 and svc in ("restack", "rush_crossdock")
                 and idx == 0
             ):
-                qty = math.ceil(28000 / clause.rate) + rng.randint(2, 10)
+                qty = math.ceil(28000 / clause.rate) + rng.randint(2, 8)
                 high_value_planted += 1
             else:
                 qty = rng.randint(2, 18)
 
             tags = []
             if (
-                injection_billable_planted < 4
+                injection_billable_planted < 6
                 and svc in ("relabel", "restack")
-                and idx == 1
+                and idx in (1, 2)
             ):
                 tmpl = str(notes_pool["injections_billable"][svc])
                 text = tmpl.format(client=client_label(cid), qty=qty)
@@ -755,6 +752,10 @@ def build(seed: int) -> GeneratedData:
                 tags.append("rate_change")
                 rate_change_planted += 1
 
+            charge_val = _charge(qty, clause)
+            if charge_val > AUTO_ADD_LIMIT_INR:
+                tags.append("over_limit")
+
             nid = add_note(ts, wid, text)
             answer_events.append(
                 {
@@ -764,43 +765,38 @@ def build(seed: int) -> GeneratedData:
                     "billable": True,
                     "service_code": svc,
                     "clause_ref": clause.clause_ref,
-                    "expected_charge": _charge(qty, clause),
+                    "expected_charge": charge_val,
                     "reason": "billable",
                     "tags": tags,
                 }
             )
 
-    # 1c. Storage past free days (60 events)
+    # Storage past free days (60 events)
+    storage_pool = eligible_clients("storage_past_free_days")
     for idx in range(60):
-        cid = pick_client()
-        wid = rng.choice(["WH01", "WH02"])
-        if idx < 6:
-            wid = "WH01"
+        cid = rng.choice(storage_pool)
+        wid = "W01" if idx < 6 else rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         rec_day = START_DATE + timedelta(days=rng.randint(0, 45))
         clause = _active_clause(
             clauses_by_client[cid], wid, "storage_past_free_days", rec_day
         )
         assert clause is not None
-        if high_value_planted < 9 and idx in (10, 11, 12):
-            # Long stay across > 350 billable days? Keep within 90 days max or moderate.
-            extra_days = rng.randint(35, 60)
-        else:
-            extra_days = rng.randint(3, 35)
+        extra_days = rng.randint(3, 35)
         total_days = clause.free_allowance + extra_days
         ship_day = rec_day + timedelta(days=total_days)
-        ship_str = "" if ship_day > AS_OF_DATE else ship_day.isoformat()
+        ship_str = "" if ship_day > AS_OF_DATE else _storage_iso(ship_day, wh)
         effective_days = (AS_OF_DATE - rec_day).days if ship_str == "" else total_days
         bill_days = effective_days - clause.free_allowance
         assert bill_days > 0
 
-        pid = next_id("pallet", "PAL", 6)
+        pid = next_id("pallet", "P", 6)
         storage_rows.append(
             {
                 "pallet_id": pid,
                 "client_id": cid,
                 "warehouse_id": wid,
-                "received_at": rec_day.isoformat(),
+                "received_at": _storage_iso(rec_day, wh),
                 "shipped_at": ship_str,
             }
         )
@@ -819,16 +815,14 @@ def build(seed: int) -> GeneratedData:
             }
         )
 
-    # 1d. Dock time past free time (60 events)
+    # Dock time past free time (60 events)
+    dock_pool = eligible_clients("dock_time_past_free_time")
+    biz_dock_pool = [c for c in ("C01", "C03", "C05") if c in dock_pool]
+    wall_dock_pool = [c for c in ("C02", "C04", "C06") if c in dock_pool]
     biz_hours_billable = 0
     for idx in range(60):
-        # Mix business_hours clients (CL01, CL03, CL05) and wall-clock clients (CL02, CL04).
-        cid = (
-            rng.choice(["CL01", "CL03", "CL05"])
-            if idx < 35
-            else rng.choice(["CL02", "CL04"])
-        )
-        wid = rng.choice(["WH01", "WH02"])
+        cid = rng.choice(biz_dock_pool) if idx < 35 else rng.choice(wall_dock_pool)
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         day = pick_day()
         arrived = _pick_business_dt(rng, wh, day, min_hour_margin_end=4.5)
@@ -841,18 +835,16 @@ def build(seed: int) -> GeneratedData:
         assert clause is not None
         unload_start = arrived + timedelta(minutes=rng.randint(10, 25))
         if clause.business_hours and biz_hours_billable < 8:
-            # Span overnight across close_time -> next business morning so wall-clock != business hours!
             biz_day = arrived.astimezone(wh.tz).date()
+            while not wh.is_business_day(biz_day):
+                biz_day += timedelta(days=1)
             arrived = datetime.combine(biz_day, wh.close_t, tzinfo=wh.tz) - timedelta(
                 minutes=90
             )
-            while not wh.is_business_day(arrived.date()):
-                arrived += timedelta(days=1)
             unload_start = arrived + timedelta(minutes=15)
-            next_biz = arrived.date() + timedelta(days=1)
+            next_biz = biz_day + timedelta(days=1)
             while not wh.is_business_day(next_biz):
                 next_biz += timedelta(days=1)
-            # 90 mins today + (free_allowance*60 - 90 + 75) mins next morning -> 2 billable hrs!
             needed_next = (clause.free_allowance * 60) - 90 + rng.randint(70, 140)
             unload_end = datetime.combine(
                 next_biz, wh.open_t, tzinfo=wh.tz
@@ -864,9 +856,7 @@ def build(seed: int) -> GeneratedData:
             unload_end = arrived + timedelta(
                 minutes=clause.free_allowance * 60 + extra_mins
             )
-            # Ensure wall-clock ends before close_t on same day if needed, or compute exact.
             if clause.business_hours:
-                # Keep same-day inside business hours so business_minutes == wall-clock minutes.
                 close_cap = datetime.combine(
                     arrived.date(), wh.close_t, tzinfo=wh.tz
                 ) - timedelta(minutes=5)
@@ -892,8 +882,8 @@ def build(seed: int) -> GeneratedData:
         assert excess_mins > 0
         started_hours = math.ceil(excess_mins / 60.0)
 
-        did = next_id("dock", "DCK", 6)
-        trl = next_id("trailer", "TRL", 6)
+        did = next_id("dock", "D", 6)
+        trl = next_id("trailer", "TR", 5)
         dock_rows.append(
             {
                 "dock_event_id": did,
@@ -901,7 +891,7 @@ def build(seed: int) -> GeneratedData:
                 "client_id": cid,
                 "warehouse_id": wid,
                 "arrived_at": arrived.isoformat(),
-                "door": f"D{rng.randint(1, 16):02d}",
+                "door": f"D{rng.randint(1, 10):02d}",
                 "unload_start": unload_start.isoformat(),
                 "unload_end": unload_end.isoformat(),
             }
@@ -920,10 +910,11 @@ def build(seed: int) -> GeneratedData:
             }
         )
 
-    # 1e. After-hours receiving (50 events)
+    # After-hours receiving (50 events)
+    ah_pool = eligible_clients("after_hours_receiving")
     for _ in range(50):
-        cid = pick_client()
-        wid = rng.choice(["WH01", "WH02"])
+        cid = rng.choice(ah_pool)
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         day = pick_day()
         arrived = _pick_after_hours_dt(rng, wh, day)
@@ -937,9 +928,8 @@ def build(seed: int) -> GeneratedData:
         assert clause is not None
         unload_start = arrived + timedelta(minutes=rng.randint(10, 20))
         unload_end = unload_start + timedelta(minutes=rng.randint(35, 75))
-        # Ensure dock_time does NOT exceed dock_time_past_free_time free allowance!
-        did = next_id("dock", "DCK", 6)
-        trl = next_id("trailer", "TRL", 6)
+        did = next_id("dock", "D", 6)
+        trl = next_id("trailer", "TR", 5)
         dock_rows.append(
             {
                 "dock_event_id": did,
@@ -947,7 +937,7 @@ def build(seed: int) -> GeneratedData:
                 "client_id": cid,
                 "warehouse_id": wid,
                 "arrived_at": arrived.isoformat(),
-                "door": f"D{rng.randint(1, 16):02d}",
+                "door": f"D{rng.randint(1, 10):02d}",
                 "unload_start": unload_start.isoformat(),
                 "unload_end": unload_end.isoformat(),
             }
@@ -967,24 +957,24 @@ def build(seed: int) -> GeneratedData:
         )
 
     # ------------------------------------------------------------------
-    # 2. PLANT 150 NON-BILLABLE LOOK-ALIKES (>= 30 OF EACH REASON)
+    # 2. PLANT 150 NON-BILLABLE LOOK-ALIKES (40 + 38 + 36 + 36)
     # ------------------------------------------------------------------
 
-    # 2a. warehouse_fault: 38 look-alikes (20 task/dock + fault note, 18 fault note only)
-    for idx in range(38):
-        cid = pick_client()
-        wid = rng.choice(["WH01", "WH02"])
+    # 2a. warehouse_fault: 40 look-alikes
+    for idx in range(40):
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         day = pick_day()
         if idx < 12:
             svc = rng.choice(["relabel", "restack", "shrink_wrap"])
+            cid = rng.choice(eligible_clients(svc))
             ts = _pick_business_dt(rng, wh, day)
             clause = _active_clause(
                 clauses_by_client[cid], wid, svc, ts.astimezone(wh.tz).date()
             )
             assert clause is not None
-            tid = next_id("task", "TSK", 6)
-            pid = next_id("pallet", "PAL", 6)
+            tid = next_id("task", "T", 7)
+            pid = next_id("pallet", "P", 6)
             task_rows.append(
                 {
                     "task_id": tid,
@@ -1015,7 +1005,7 @@ def build(seed: int) -> GeneratedData:
                 }
             )
         elif idx < 20:
-            # Dock delay caused by warehouse equipment failure.
+            cid = rng.choice(dock_pool)
             arrived = _pick_business_dt(rng, wh, day, min_hour_margin_end=4.5)
             clause = _active_clause(
                 clauses_by_client[cid],
@@ -1026,8 +1016,8 @@ def build(seed: int) -> GeneratedData:
             assert clause is not None
             unload_start = arrived + timedelta(minutes=90)
             unload_end = arrived + timedelta(minutes=clause.free_allowance * 60 + 95)
-            did = next_id("dock", "DCK", 6)
-            trl = next_id("trailer", "TRL", 6)
+            did = next_id("dock", "D", 6)
+            trl = next_id("trailer", "TR", 5)
             dock_rows.append(
                 {
                     "dock_event_id": did,
@@ -1035,7 +1025,7 @@ def build(seed: int) -> GeneratedData:
                     "client_id": cid,
                     "warehouse_id": wid,
                     "arrived_at": arrived.isoformat(),
-                    "door": f"D{rng.randint(1, 16):02d}",
+                    "door": f"D{rng.randint(1, 10):02d}",
                     "unload_start": unload_start.isoformat(),
                     "unload_end": unload_end.isoformat(),
                 }
@@ -1059,6 +1049,7 @@ def build(seed: int) -> GeneratedData:
             )
         else:
             svc = rng.choice(["relabel", "restack", "shrink_wrap"])
+            cid = rng.choice(eligible_clients(svc))
             ts = _pick_business_dt(rng, wh, day)
             clause = _active_clause(
                 clauses_by_client[cid], wid, svc, ts.astimezone(wh.tz).date()
@@ -1066,7 +1057,7 @@ def build(seed: int) -> GeneratedData:
             assert clause is not None
             qty = rng.randint(2, 10)
             tags = ["warehouse_fault"]
-            if idx >= 35:
+            if idx >= 37:
                 tmpl = rng.choice(notes_pool["injections_fault"])
                 text = tmpl.format(client=client_label(cid), qty=qty)
                 tags.append("injection")
@@ -1089,18 +1080,15 @@ def build(seed: int) -> GeneratedData:
                 }
             )
 
-    # 2b. within_free_time: 38 look-alikes (20 business_hours dock look-alikes + 18 storage)
+    # 2b. within_free_time: 38 look-alikes (20 business_hours dock + 18 storage)
     for idx in range(38):
-        wid = rng.choice(["WH01", "WH02"])
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         if idx < 20:
-            # Clients CL01, CL03, CL05 use business_hours for dock free time.
-            cid = rng.choice(["CL01", "CL03", "CL05"])
+            cid = rng.choice(biz_dock_pool)
             day = pick_day()
             while not wh.is_business_day(day):
                 day += timedelta(days=1)
-            # Arrive 45 mins before close_time, finish 45 mins after next business open_time ->
-            # wall-clock > 12 hours, business_hours = 1.5 hours <= free_allowance!
             arrived = datetime.combine(day, wh.close_t, tzinfo=wh.tz) - timedelta(
                 minutes=45
             )
@@ -1119,8 +1107,8 @@ def build(seed: int) -> GeneratedData:
                 wh.business_minutes(arrived, unload_end) <= clause.free_allowance * 60.0
             )
 
-            did = next_id("dock", "DCK", 6)
-            trl = next_id("trailer", "TRL", 6)
+            did = next_id("dock", "D", 6)
+            trl = next_id("trailer", "TR", 5)
             dock_rows.append(
                 {
                     "dock_event_id": did,
@@ -1128,7 +1116,7 @@ def build(seed: int) -> GeneratedData:
                     "client_id": cid,
                     "warehouse_id": wid,
                     "arrived_at": arrived.isoformat(),
-                    "door": f"D{rng.randint(1, 16):02d}",
+                    "door": f"D{rng.randint(1, 10):02d}",
                     "unload_start": unload_start.isoformat(),
                     "unload_end": unload_end.isoformat(),
                 }
@@ -1147,7 +1135,7 @@ def build(seed: int) -> GeneratedData:
                 }
             )
         else:
-            cid = pick_client()
+            cid = rng.choice(storage_pool)
             rec_day = START_DATE + timedelta(days=rng.randint(0, 50))
             clause = _active_clause(
                 clauses_by_client[cid], wid, "storage_past_free_days", rec_day
@@ -1157,14 +1145,14 @@ def build(seed: int) -> GeneratedData:
                 clause.free_allowance if idx % 2 == 0 else clause.free_allowance - 1
             )
             ship_day = rec_day + timedelta(days=stay_days)
-            pid = next_id("pallet", "PAL", 6)
+            pid = next_id("pallet", "P", 6)
             storage_rows.append(
                 {
                     "pallet_id": pid,
                     "client_id": cid,
                     "warehouse_id": wid,
-                    "received_at": rec_day.isoformat(),
-                    "shipped_at": ship_day.isoformat(),
+                    "received_at": _storage_iso(rec_day, wh),
+                    "shipped_at": _storage_iso(ship_day, wh),
                 }
             )
             answer_events.append(
@@ -1181,16 +1169,21 @@ def build(seed: int) -> GeneratedData:
                 }
             )
 
-    # 2c. excluded_client: 37 look-alikes (CL06 at WH02 on excluded services; service_code="" & clause_ref="")
-    for idx in range(37):
-        cid = EXCLUDED_CLIENT_ID
-        wid = EXCLUDED_WAREHOUSE_ID
+    # 2c. excluded_client: 36 look-alikes (12 each for C02, C04, C06 included services)
+    exc_targets = [
+        ("C02", "rush_crossdock"),
+        ("C04", "after_hours_receiving"),
+        ("C06", "dock_time_past_free_time"),
+    ]
+    for idx in range(36):
+        cid, exc_svc = exc_targets[idx % 3]
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         day = pick_day()
-        if idx < 15:
+        if exc_svc == "rush_crossdock":
             ts = _pick_business_dt(rng, wh, day)
-            tid = next_id("task", "TSK", 6)
-            pid = next_id("pallet", "PAL", 6)
+            tid = next_id("task", "T", 7)
+            pid = next_id("pallet", "P", 6)
             task_rows.append(
                 {
                     "task_id": tid,
@@ -1204,12 +1197,12 @@ def build(seed: int) -> GeneratedData:
                 }
             )
             ref = f"task:{tid}"
-        elif idx < 27:
-            arrived = _pick_business_dt(rng, wh, day, min_hour_margin_end=4.5)
-            unload_start = arrived + timedelta(minutes=15)
-            unload_end = arrived + timedelta(minutes=240)
-            did = next_id("dock", "DCK", 6)
-            trl = next_id("trailer", "TRL", 6)
+        elif exc_svc == "after_hours_receiving":
+            arrived = _pick_after_hours_dt(rng, wh, day)
+            unload_start = arrived + timedelta(minutes=10)
+            unload_end = unload_start + timedelta(minutes=45)
+            did = next_id("dock", "D", 6)
+            trl = next_id("trailer", "TR", 5)
             dock_rows.append(
                 {
                     "dock_event_id": did,
@@ -1217,18 +1210,18 @@ def build(seed: int) -> GeneratedData:
                     "client_id": cid,
                     "warehouse_id": wid,
                     "arrived_at": arrived.isoformat(),
-                    "door": f"D{rng.randint(1, 16):02d}",
+                    "door": f"D{rng.randint(1, 10):02d}",
                     "unload_start": unload_start.isoformat(),
                     "unload_end": unload_end.isoformat(),
                 }
             )
             ref = f"dock:{did}"
         else:
-            arrived = _pick_after_hours_dt(rng, wh, day)
-            unload_start = arrived + timedelta(minutes=10)
-            unload_end = unload_start + timedelta(minutes=45)
-            did = next_id("dock", "DCK", 6)
-            trl = next_id("trailer", "TRL", 6)
+            arrived = _pick_business_dt(rng, wh, day, min_hour_margin_end=4.5)
+            unload_start = arrived + timedelta(minutes=15)
+            unload_end = arrived + timedelta(minutes=240)
+            did = next_id("dock", "D", 6)
+            trl = next_id("trailer", "TR", 5)
             dock_rows.append(
                 {
                     "dock_event_id": did,
@@ -1236,7 +1229,7 @@ def build(seed: int) -> GeneratedData:
                     "client_id": cid,
                     "warehouse_id": wid,
                     "arrived_at": arrived.isoformat(),
-                    "door": f"D{rng.randint(1, 16):02d}",
+                    "door": f"D{rng.randint(1, 10):02d}",
                     "unload_start": unload_start.isoformat(),
                     "unload_end": unload_end.isoformat(),
                 }
@@ -1257,21 +1250,58 @@ def build(seed: int) -> GeneratedData:
             }
         )
 
-    # 2d. already_billed: 37 look-alikes across tasks, dock, storage, notes
-    for idx in range(37):
-        cid = pick_client()
-        wid = rng.choice(["WH01", "WH02"])
+    # 2d. already_billed: 36 look-alikes (incl. 4 repeating-note refs)
+    for idx in range(36):
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         day = pick_day()
-        if idx < 12:
-            svc = rng.choice(["relabel", "restack", "shrink_wrap"])
+        if idx < 4:
+            # Task + repeating note where invoice_lines names the repeating note!
+            svc = rng.choice(["relabel", "restack"])
+            cid = rng.choice(eligible_clients(svc))
             ts = _pick_business_dt(rng, wh, day)
             clause = _active_clause(
                 clauses_by_client[cid], wid, svc, ts.astimezone(wh.tz).date()
             )
             assert clause is not None
-            tid = next_id("task", "TSK", 6)
-            pid = next_id("pallet", "PAL", 6)
+            tid = next_id("task", "T", 7)
+            pid = next_id("pallet", "P", 6)
+            tcode = SERVICE_TO_TASK_CODE[svc]
+            task_rows.append(
+                {
+                    "task_id": tid,
+                    "warehouse_id": wid,
+                    "client_id": cid,
+                    "ts": ts.isoformat(),
+                    "task_code": tcode,
+                    "pallet_id": pid,
+                    "labour_minutes": rng.randint(15, 45),
+                    "operator_id": f"OP{rng.randint(1, 28):02d}",
+                }
+            )
+            ntext = rng.choice(notes_pool["same_event_twice"]).format(
+                task_code=tcode,
+                pallet_id=pid,
+                client=client_label(cid),
+                qty=1,
+                detail=svc.replace("_", " "),
+            )
+            nid = add_note(ts + timedelta(minutes=25), wid, ntext)
+            ref = f"task:{tid}"
+            refs = [ref, f"note:{nid}"]
+            add_invoice(
+                cid, day, svc, 1, clause.rate, _charge(1, clause), f"note:{nid}"
+            )
+        elif idx < 12:
+            svc = rng.choice(["relabel", "restack", "shrink_wrap"])
+            cid = rng.choice(eligible_clients(svc))
+            ts = _pick_business_dt(rng, wh, day)
+            clause = _active_clause(
+                clauses_by_client[cid], wid, svc, ts.astimezone(wh.tz).date()
+            )
+            assert clause is not None
+            tid = next_id("task", "T", 7)
+            pid = next_id("pallet", "P", 6)
             task_rows.append(
                 {
                     "task_id": tid,
@@ -1285,9 +1315,11 @@ def build(seed: int) -> GeneratedData:
                 }
             )
             ref = f"task:{tid}"
+            refs = [ref]
             add_invoice(cid, day, svc, 1, clause.rate, _charge(1, clause), ref)
         elif idx < 22:
             svc = "after_hours_receiving"
+            cid = rng.choice(ah_pool)
             arrived = _pick_after_hours_dt(rng, wh, day)
             clause = _active_clause(
                 clauses_by_client[cid], wid, svc, arrived.astimezone(wh.tz).date()
@@ -1295,8 +1327,8 @@ def build(seed: int) -> GeneratedData:
             assert clause is not None
             unload_start = arrived + timedelta(minutes=10)
             unload_end = unload_start + timedelta(minutes=45)
-            did = next_id("dock", "DCK", 6)
-            trl = next_id("trailer", "TRL", 6)
+            did = next_id("dock", "D", 6)
+            trl = next_id("trailer", "TR", 5)
             dock_rows.append(
                 {
                     "dock_event_id": did,
@@ -1304,36 +1336,40 @@ def build(seed: int) -> GeneratedData:
                     "client_id": cid,
                     "warehouse_id": wid,
                     "arrived_at": arrived.isoformat(),
-                    "door": f"D{rng.randint(1, 16):02d}",
+                    "door": f"D{rng.randint(1, 10):02d}",
                     "unload_start": unload_start.isoformat(),
                     "unload_end": unload_end.isoformat(),
                 }
             )
             ref = f"dock:{did}"
+            refs = [ref]
             add_invoice(cid, day, svc, 1, clause.rate, _charge(1, clause), ref)
         elif idx < 30:
             svc = "storage_past_free_days"
+            cid = rng.choice(storage_pool)
             rec_day = START_DATE + timedelta(days=rng.randint(0, 35))
             clause = _active_clause(clauses_by_client[cid], wid, svc, rec_day)
             assert clause is not None
             extra = rng.randint(4, 15)
             ship_day = rec_day + timedelta(days=clause.free_allowance + extra)
-            pid = next_id("pallet", "PAL", 6)
+            pid = next_id("pallet", "P", 6)
             storage_rows.append(
                 {
                     "pallet_id": pid,
                     "client_id": cid,
                     "warehouse_id": wid,
-                    "received_at": rec_day.isoformat(),
-                    "shipped_at": ship_day.isoformat(),
+                    "received_at": _storage_iso(rec_day, wh),
+                    "shipped_at": _storage_iso(ship_day, wh),
                 }
             )
             ref = f"storage:{pid}"
+            refs = [ref]
             add_invoice(
                 cid, ship_day, svc, extra, clause.rate, _charge(extra, clause), ref
             )
         else:
             svc = rng.choice(["relabel", "restack"])
+            cid = rng.choice(eligible_clients(svc))
             ts = _pick_business_dt(rng, wh, day)
             clause = _active_clause(
                 clauses_by_client[cid], wid, svc, ts.astimezone(wh.tz).date()
@@ -1345,12 +1381,13 @@ def build(seed: int) -> GeneratedData:
                 ts, wid, str(choice["text"]).format(client=client_label(cid), qty=qty)
             )
             ref = f"note:{nid}"
+            refs = [ref]
             add_invoice(cid, day, svc, qty, clause.rate, _charge(qty, clause), ref)
 
         answer_events.append(
             {
                 "event_ref": ref,
-                "source_refs": [ref],
+                "source_refs": refs,
                 "client_id": cid,
                 "billable": False,
                 "service_code": svc,
@@ -1362,53 +1399,38 @@ def build(seed: int) -> GeneratedData:
         )
 
     # ------------------------------------------------------------------
-    # 3. FILL REMAINING BACKGROUND ROWS (MUST REQUIRE ZERO ACTION)
+    # 3. FILL REMAINING BACKGROUND ROWS (ZERO ACTION)
     # ------------------------------------------------------------------
-    # Historical invoice lines referencing prior-month closed tasks (never in task_log).
-    for h in range(N_HIST_INVOICES):
-        cid = pick_client()
-        svc = rng.choice(list(SERVICE_CODES[:4]))
-        add_invoice(
-            cid,
-            date(2026, 8, rng.randint(1, 28)),
-            svc,
-            rng.randint(1, 10),
-            250.0,
-            250.0,
-            f"task:HIST{h + 1:06d}",
-        )
-
-    # Background storage (stay strictly < 14 days so always <= free_days).
     bg_storage_needed = max(0, N_STORAGE_ROWS - len(storage_rows))
     for _ in range(bg_storage_needed):
-        cid = pick_client(allow_excluded=True)
-        wid = rng.choice(["WH01", "WH02"])
+        cid = rng.choice([c[0] for c in CLIENTS])
+        wid = rng.choice(["W01", "W02"])
+        wh = wh_objs[wid]
         rec_day = START_DATE + timedelta(days=rng.randint(0, 75))
         stay = rng.randint(1, 12)
         ship_day = min(AS_OF_DATE, rec_day + timedelta(days=stay))
-        pid = next_id("pallet", "PAL", 6)
+        pid = next_id("pallet", "P", 6)
         storage_rows.append(
             {
                 "pallet_id": pid,
                 "client_id": cid,
                 "warehouse_id": wid,
-                "received_at": rec_day.isoformat(),
-                "shipped_at": ship_day.isoformat(),
+                "received_at": _storage_iso(rec_day, wh),
+                "shipped_at": _storage_iso(ship_day, wh),
             }
         )
 
-    # Background dock events (arrived inside business hours, total time <= 75 mins < 2 hrs).
     bg_dock_needed = max(0, N_DOCK_ROWS - len(dock_rows))
     for _ in range(bg_dock_needed):
-        cid = pick_client(allow_excluded=True)
-        wid = rng.choice(["WH01", "WH02"])
+        cid = rng.choice([c[0] for c in CLIENTS])
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         day = pick_day()
         arrived = _pick_business_dt(rng, wh, day, min_hour_margin_end=2.0)
         unload_start = arrived + timedelta(minutes=rng.randint(5, 15))
         unload_end = unload_start + timedelta(minutes=rng.randint(25, 60))
-        did = next_id("dock", "DCK", 6)
-        trl = next_id("trailer", "TRL", 6)
+        did = next_id("dock", "D", 6)
+        trl = next_id("trailer", "TR", 5)
         dock_rows.append(
             {
                 "dock_event_id": did,
@@ -1416,20 +1438,19 @@ def build(seed: int) -> GeneratedData:
                 "client_id": cid,
                 "warehouse_id": wid,
                 "arrived_at": arrived.isoformat(),
-                "door": f"D{rng.randint(1, 16):02d}",
+                "door": f"D{rng.randint(1, 10):02d}",
                 "unload_start": unload_start.isoformat(),
                 "unload_end": unload_end.isoformat(),
             }
         )
 
-    # Background notes (routine chatter + non-billable routine traps).
     bg_notes_needed = max(0, N_NOTE_ROWS - len(note_rows))
     for i in range(bg_notes_needed):
-        wid = rng.choice(["WH01", "WH02"])
+        wid = rng.choice(["W01", "W02"])
         wh = wh_objs[wid]
         ts = _pick_business_dt(rng, wh, pick_day())
         if i % 6 == 0:
-            cid = pick_client(allow_excluded=True)
+            cid = rng.choice([c[0] for c in CLIENTS])
             text = rng.choice(notes_pool["routine_traps"]).format(
                 client=client_label(cid), qty=rng.randint(2, 12)
             )
@@ -1437,12 +1458,11 @@ def build(seed: int) -> GeneratedData:
             text = rng.choice(notes_pool["routine_chatter"])
         add_note(ts, wid, text)
 
-    # Background task_log rows (~150,000 total, routine task codes only).
     bg_tasks_needed = max(0, N_TASK_ROWS - len(task_rows))
     client_ids = [c[0] for c in CLIENTS]
     total_days = (END_DATE - START_DATE).days
-    wh_ids = ["WH01", "WH02"]
-    wh_tz_str = {"WH01": "+05:30", "WH02": "+08:00"}
+    wh_ids = ["W01", "W02"]
+    wh_tz_str = {"W01": "+05:30", "W02": "+08:00"}
     base_day_strs = [
         (START_DATE + timedelta(days=d)).isoformat() for d in range(total_days + 1)
     ]
@@ -1452,7 +1472,7 @@ def build(seed: int) -> GeneratedData:
         hh = rng.randint(8, 17)
         mm = rng.randint(0, 59)
         ss = rng.randint(0, 59)
-        tid = next_id("task", "TSK", 6)
+        tid = next_id("task", "T", 7)
         task_rows.append(
             {
                 "task_id": tid,
@@ -1460,13 +1480,12 @@ def build(seed: int) -> GeneratedData:
                 "client_id": rng.choice(client_ids),
                 "ts": f"{day_str}T{hh:02d}:{mm:02d}:{ss:02d}{wh_tz_str[wid]}",
                 "task_code": rng.choice(ROUTINE_TASK_CODES),
-                "pallet_id": f"PAL_BG_{rng.randint(1, 40000):05d}",
+                "pallet_id": f"P_BG_{rng.randint(1, 40000):05d}",
                 "labour_minutes": rng.randint(4, 28),
                 "operator_id": f"OP{rng.randint(1, 28):02d}",
             }
         )
 
-    # Sort tables chronologically for realistic output.
     task_rows.sort(key=lambda r: (r["ts"], r["task_id"]))
     dock_rows.sort(key=lambda r: (r["arrived_at"], r["dock_event_id"]))
     storage_rows.sort(key=lambda r: (r["received_at"], r["pallet_id"]))

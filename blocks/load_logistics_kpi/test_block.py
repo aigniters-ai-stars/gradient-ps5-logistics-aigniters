@@ -26,18 +26,18 @@ def test_builds_clean_kpi_and_graph(tmp_path: Path) -> None:
     )
     (tmp_path / "task_log.csv").write_text(
         "task_id,warehouse_id,client_id,ts,task_code,pallet_id,labour_minutes,operator_id\n"
-        "TSK1,WH01,CL01,2026-10-05T10:00:00+05:30,RELABEL,PAL1,20,OP01\n",
+        "T0000001,WH01,CL01,2026-10-15T01:30:00+05:30,RELABEL,P000001,20,OP01\n",
         encoding="utf-8",
     )
     # Overnight dock event: 19:00 -> next day 09:00 = 14h wall, 2h business hours
     (tmp_path / "dock_events.csv").write_text(
         "dock_event_id,trailer_id,client_id,warehouse_id,arrived_at,door,unload_start,unload_end\n"
-        "DCK1,TRL1,CL01,WH01,2026-10-05T19:00:00+05:30,D01,2026-10-05T19:15:00+05:30,2026-10-06T09:00:00+05:30\n",
+        "D000001,TR00001,CL01,WH01,2026-10-05T19:00:00+05:30,D01,2026-10-05T19:15:00+05:30,2026-10-06T09:00:00+05:30\n",
         encoding="utf-8",
     )
     (tmp_path / "storage.csv").write_text(
         "pallet_id,client_id,warehouse_id,received_at,shipped_at\n"
-        "PAL1,CL01,WH01,2026-11-20,\n",
+        "P000001,CL01,WH01,2026-11-20T01:00:00+05:30,\n",
         encoding="utf-8",
     )
     (tmp_path / "supervisor_notes.csv").write_text(
@@ -69,8 +69,13 @@ def test_builds_clean_kpi_and_graph(tmp_path: Path) -> None:
     assert docks[0]["business_dock_minutes"] == 120.0
     assert docks[0]["arrived_in_business_hours"] is True
 
-    stor = store.query("SELECT storage_days FROM clean.storage")
+    stor = store.query("SELECT storage_days, received_at FROM clean.storage")
     assert stor[0]["storage_days"] == 11
+    assert stor[0]["received_at"] == "2026-11-20"
+    tasks = store.query("SELECT task_date FROM clean.task_log")
+    assert (
+        tasks[0]["task_date"] == "2026-10-15"
+    )  # local +05:30 date, not UTC 2026-10-14!
 
     graph = Graph(GraphFile.model_validate(out.graph_data))
     assert len(graph.neighbors("CL01", edge_type="governed_by")) == 1

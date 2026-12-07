@@ -1,8 +1,8 @@
 {
   "contract_styles": [
     "table",
-    "clauses",
-    "hybrid"
+    "list",
+    "prose"
   ],
   "clause_intros": {
     "relabel": [

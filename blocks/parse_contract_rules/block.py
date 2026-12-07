@@ -39,7 +39,7 @@ SERVICE_UNITS = {
 }
 
 CLAUSE_RE = re.compile(r"§\d+\.\d+")
-WAREHOUSE_RE = re.compile(r"\bWH\d{2}\b")
+WAREHOUSE_RE = re.compile(r"\bW(?:H)?\d{2}\b")
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 INR_RE = re.compile(r"(?:INR|Rs\.?)\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 
@@ -161,7 +161,11 @@ def _parse_section_chunk(cid: str, chunk: str) -> BillingRule | None:
 
     replaces: str | None = None
     eff_from = "1900-01-01"
-    rep_m = re.search(r"replaces\s+(§\d+\.\d+)", clean, re.IGNORECASE)
+    rep_m = re.search(
+        r"(?:replaces|amends|supersedes)\s+(?:clause\s+)?(§\d+\.\d+)",
+        clean,
+        re.IGNORECASE,
+    )
     if rep_m:
         replaces = rep_m.group(1)
         dates = DATE_RE.findall(clean)
@@ -172,9 +176,11 @@ def _parse_section_chunk(cid: str, chunk: str) -> BillingRule | None:
     if rate_m is None:
         return None
     rate = float(rate_m.group(1))
-    free = _extract_int_after(
-        r"(?:free[_\s]+allowance)\s*[:=]\s*(\d+)", clean
-    ) or _extract_int_after(r"free\s+(?:days|hours)\s*[:=]\s*(\d+)", clean)
+    free = (
+        _extract_int_after(r"(?:free[_\s]+allowance)\s*[:=]\s*(\d+)", clean)
+        or _extract_int_after(r"free\s+(?:days|hours)\s*[:=]\s*(\d+)", clean)
+        or _extract_int_after(r"(\d+)\s+free\s+(?:calendar\s+)?(?:days|hours)", clean)
+    )
     minimum = _extract_float_after(
         r"minimum(?:\s+charge)?\s*[:=]\s*(?:INR\s*)?([0-9]+(?:\.[0-9]+)?)", clean
     )
@@ -198,38 +204,62 @@ def _parse_section_chunk(cid: str, chunk: str) -> BillingRule | None:
 
 
 def _split_chunks(text: str) -> list[tuple[str, str]]:
-    """Collect distinct §n.m clause chunks from markdown text."""
+    """Collect distinct §n.m clause chunks from table, list, heading, or prose markdown."""
     lines = text.splitlines()
     chunks: list[tuple[str, str]] = []
+    in_included_section = False
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.lstrip().startswith("|") and CLAUSE_RE.search(line):
+        stripped = line.lstrip()
+        if stripped.startswith("## "):
+            in_included_section = "included service" in stripped.lower()
+            i += 1
+            continue
+        if in_included_section:
+            if stripped.startswith(("|", "### ")) or CLAUSE_RE.search(line):
+                in_included_section = False
+            else:
+                i += 1
+                continue
+        if stripped.startswith("|") and CLAUSE_RE.search(line):
             cref = CLAUSE_RE.search(line)
             assert cref is not None
             chunks.append((cref.group(0), line))
             i += 1
             continue
-        if line.lstrip().startswith("### ") and CLAUSE_RE.search(line):
+        if stripped.startswith("### ") and CLAUSE_RE.search(line):
             cref = CLAUSE_RE.search(line)
             assert cref is not None
             buf = [line]
             i += 1
             while i < len(lines):
                 nxt = lines[i].lstrip()
-                if nxt.startswith(("### ", "## ")) or (
-                    nxt.startswith("- ") and CLAUSE_RE.search(nxt)
-                ):
+                if nxt.startswith(("### ", "## ", "|")) or CLAUSE_RE.search(nxt):
                     break
                 buf.append(lines[i])
                 i += 1
             chunks.append((cref.group(0), "\n".join(buf)))
             continue
-        if line.lstrip().startswith("- ") and CLAUSE_RE.search(line):
+        if stripped.startswith("- ") and CLAUSE_RE.search(line):
             cref = CLAUSE_RE.search(line)
             assert cref is not None
             chunks.append((cref.group(0), line))
             i += 1
+            continue
+        # Prose paragraph containing §n.m
+        if not stripped.startswith("#") and CLAUSE_RE.search(line):
+            cref = CLAUSE_RE.search(line)
+            assert cref is not None
+            buf = [line]
+            i += 1
+            while i < len(lines):
+                nxt = lines[i].lstrip()
+                if not nxt or nxt.startswith(("#", "-", "|")) or CLAUSE_RE.search(nxt):
+                    break
+                buf.append(lines[i])
+                i += 1
+            chunks.append((cref.group(0), "\n".join(buf)))
             continue
         i += 1
     return chunks

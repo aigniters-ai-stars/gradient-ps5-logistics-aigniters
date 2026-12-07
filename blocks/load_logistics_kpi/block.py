@@ -72,12 +72,20 @@ def _parse_iso(ts_val: Any) -> dt.datetime:
     return dt.datetime.fromisoformat(text)
 
 
-def _parse_date(val: Any) -> dt.date:
+def _parse_date(val: Any, tz: ZoneInfo | None = None) -> dt.date:
     if isinstance(val, dt.datetime):
+        if tz is not None and val.tzinfo is not None:
+            return val.astimezone(tz).date()
         return val.date()
     if isinstance(val, dt.date):
         return val
-    return dt.date.fromisoformat(str(val).strip()[:10])
+    text = str(val).strip()
+    if "T" in text or " " in text[10:]:
+        parsed = dt.datetime.fromisoformat(text)
+        if tz is not None and parsed.tzinfo is not None:
+            return parsed.astimezone(tz).date()
+        return parsed.date()
+    return dt.date.fromisoformat(text[:10])
 
 
 def _parse_hhmm(val: Any) -> tuple[dt.time, str]:
@@ -186,29 +194,29 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
                 {dt.date.fromisoformat(h) for h in hol_list},
             )
 
-        # 2. Clean task_log & supervisor_notes & invoice_lines in DuckDB
+        # 2. Clean task_log & supervisor_notes & invoice_lines in DuckDB (local warehouse date!)
         n_tasks = ctx.store.write_query(
             "clean.task_log",
-            "SELECT CAST(task_id AS VARCHAR) AS task_id, "
-            "CAST(warehouse_id AS VARCHAR) AS warehouse_id, "
-            "CAST(client_id AS VARCHAR) AS client_id, "
-            "CAST(ts AS VARCHAR) AS ts, "
-            "SUBSTR(CAST(ts AS VARCHAR), 1, 10) AS task_date, "
-            "UPPER(TRIM(CAST(task_code AS VARCHAR))) AS task_code, "
-            "CAST(pallet_id AS VARCHAR) AS pallet_id, "
-            "CAST(labour_minutes AS DOUBLE) AS labour_minutes, "
-            "CAST(operator_id AS VARCHAR) AS operator_id "
-            "FROM raw.task_log",
+            "SELECT CAST(t.task_id AS VARCHAR) AS task_id, "
+            "CAST(t.warehouse_id AS VARCHAR) AS warehouse_id, "
+            "CAST(t.client_id AS VARCHAR) AS client_id, "
+            "CAST(t.ts AS VARCHAR) AS ts, "
+            "STRFTIME(TRY_CAST(t.ts AS TIMESTAMPTZ) AT TIME ZONE w.tz, '%Y-%m-%d') AS task_date, "
+            "UPPER(TRIM(CAST(t.task_code AS VARCHAR))) AS task_code, "
+            "CAST(t.pallet_id AS VARCHAR) AS pallet_id, "
+            "CAST(t.labour_minutes AS DOUBLE) AS labour_minutes, "
+            "CAST(t.operator_id AS VARCHAR) AS operator_id "
+            "FROM raw.task_log t JOIN clean.warehouses w ON t.warehouse_id = w.warehouse_id",
         )
         n_notes = ctx.store.write_query(
             "clean.supervisor_notes",
-            "SELECT CAST(note_id AS VARCHAR) AS note_id, "
-            "CAST(ts AS VARCHAR) AS ts, "
-            "SUBSTR(CAST(ts AS VARCHAR), 1, 10) AS note_date, "
-            "CAST(warehouse_id AS VARCHAR) AS warehouse_id, "
-            "CAST(author AS VARCHAR) AS author, "
-            "CAST(text AS VARCHAR) AS text "
-            "FROM raw.supervisor_notes",
+            "SELECT CAST(n.note_id AS VARCHAR) AS note_id, "
+            "CAST(n.ts AS VARCHAR) AS ts, "
+            "STRFTIME(TRY_CAST(n.ts AS TIMESTAMPTZ) AT TIME ZONE w.tz, '%Y-%m-%d') AS note_date, "
+            "CAST(n.warehouse_id AS VARCHAR) AS warehouse_id, "
+            "CAST(n.author AS VARCHAR) AS author, "
+            "CAST(n.text AS VARCHAR) AS text "
+            "FROM raw.supervisor_notes n JOIN clean.warehouses w ON n.warehouse_id = w.warehouse_id",
         )
         n_invoices = ctx.store.write_query(
             "clean.invoice_lines",
@@ -223,24 +231,26 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
             "FROM raw.invoice_lines",
         )
 
-        # 3. Clean storage with exact storage_days using as_of_date fallback
+        # 3. Clean storage with exact local dates & storage_days using as_of_date fallback
         as_of_dt = dt.date.fromisoformat(as_of_date)
         raw_storage = ctx.store.query(
             "SELECT pallet_id, client_id, warehouse_id, received_at, shipped_at FROM raw.storage"
         )
         clean_storage: list[dict[str, Any]] = []
         for s in raw_storage:
-            rec = _parse_date(s["received_at"])
+            wid = str(s["warehouse_id"])
+            tz = wh_lookup[wid][0]
+            rec = _parse_date(s["received_at"], tz)
             ship_raw = s["shipped_at"]
             ship_str = "" if ship_raw is None else str(ship_raw).strip()
-            end_d = _parse_date(ship_str) if ship_str else as_of_dt
+            end_d = _parse_date(ship_str, tz) if ship_str else as_of_dt
             clean_storage.append(
                 {
                     "pallet_id": str(s["pallet_id"]),
                     "client_id": str(s["client_id"]),
-                    "warehouse_id": str(s["warehouse_id"]),
+                    "warehouse_id": wid,
                     "received_at": rec.isoformat(),
-                    "shipped_at": ship_str,
+                    "shipped_at": end_d.isoformat() if ship_str else "",
                     "storage_days": max(0, (end_d - rec).days),
                 }
             )
