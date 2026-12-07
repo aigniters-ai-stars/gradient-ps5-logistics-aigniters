@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=../../contract/manifest.schema.json
+name: find_structured_events
+version: 1.0.0
+description: >
+  Deterministically identifies candidate billable 3PL events from normalized
+  structured tables (clean.task_log, clean.dock_events, clean.storage) using
+  contract free-time and business-hours allowances.
+use_when:
+  - Detecting billable candidates from structured warehouse logs without free-text NLP.
+not_for:
+  - Classifying free-text supervisor notes or calculating final INR invoice charges.
+inputs:
+  - name: rules
+    type: list[RuleIn]
+outputs:
+  - name: candidates
+    type: list[CandidateEvent]
+  - name: task_count
+    type: int
+  - name: dock_count
+    type: int
+  - name: storage_count
+    type: int
+  - name: summary
+    type: str
+data_needed:
+  - clean.task_log
+  - clean.dock_events
+  - clean.storage
+writes: []
+needs_approval: false
+settings:
+  default_free_dock_hours:
+    default: 2
+  default_free_storage_days:
+    default: 14
+use_case_types:
+  - process_automation
+  - analytics_automation

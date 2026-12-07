@@ -248,3 +248,48 @@ def test_dedup_rate_change_fault_already_billed_and_agent() -> None:
     assert by_ref["task:TSK_FLT"].reason == "warehouse_fault"
     assert by_ref["task:TSK_FLT"].decided_by == "agent"
     assert by_ref["task:TSK_EXC"].reason == "excluded_client"
+
+
+def test_merges_note_candidates_input() -> None:
+    store = _store()
+    ctx = make_context(store=store, model=None)
+    out = (
+        DecideAndPrice()
+        .run(
+            DecidePriceInput(
+                candidates=[
+                    CandidateIn(
+                        event_ref="task:TSK1",
+                        source_type="task",
+                        source_id="TSK1",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=1.0,
+                        event_date="2026-10-15",
+                        pallet_id="PAL1",
+                    )
+                ],
+                note_candidates=[
+                    CandidateIn(
+                        event_ref="note:NOT_DUP",
+                        source_type="note",
+                        source_id="NOT_DUP",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=1.0,
+                        event_date="2026-10-15",
+                        pallet_id="PAL1",
+                    )
+                ],
+                rules=_rules(),
+                fault_notices=[],
+            ),
+            ctx,
+        )
+        .output
+    )
+    assert len(out.decisions) == 1
+    assert set(out.decisions[0].source_refs) == {"task:TSK1", "note:NOT_DUP"}
+    assert out.decisions[0].charge == 1200.0

@@ -4,12 +4,11 @@ version: 1.0.0
 description: >
   Normalizes raw 3PL warehouse tables into DuckDB clean.* and kpi.* layers
   (task labour minutes, dock duration in wall-clock and business hours, storage
-  days) and builds the domain knowledge graph (client, warehouse, contract,
-  clause, service) directly from data files.
+  days).
 use_when:
-  - Starting a 3PL logistics billing or KPI run from raw CSVs and markdown contracts.
+  - Starting a 3PL logistics billing or KPI run from raw CSVs.
 not_for:
-  - Deciding billability or computing invoice charges.
+  - Building a Knowledge Graph, deciding billability, or computing invoice charges.
 inputs: []
 outputs:
   - name: clients
@@ -20,9 +19,6 @@ outputs:
     type: str
   - name: auto_add_limit_inr
     type: float
-  - name: graph_data
-    type: GraphFileDict
-    description: Serialized knowledge graph nodes and edges built from data files.
   - name: row_counts
     type: dict[str, int]
   - name: summary
@@ -35,7 +31,6 @@ data_needed:
   - raw.storage
   - raw.supervisor_notes
   - raw.invoice_lines
-  - documents:contracts
 writes:
   - clean.clients
   - clean.warehouses
@@ -53,8 +48,6 @@ settings:
     default: "2026-12-01"
   default_auto_add_limit_inr:
     default: 25000.0
-  contracts_folder:
-    default: contracts
 use_case_types:
   - process_automation
   - analytics_automation

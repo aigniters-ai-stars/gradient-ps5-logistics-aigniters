@@ -3,13 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from contract.block import make_context
-from contract.graph import Graph, GraphFile
 from contract.store import Store
 
 from .block import LoadLogisticsInput, LoadLogisticsKpi
 
 
-def test_builds_clean_kpi_and_graph(tmp_path: Path) -> None:
+def test_builds_clean_and_kpi_tables(tmp_path: Path) -> None:
     (tmp_path / "contracts").mkdir()
     (tmp_path / "contracts" / "CL01.md").write_text(
         "# CL01\n| §1.1 | WH01 | `relabel` | per pallet | 200.00 | 0 | 0.00 | ok |\n",
@@ -77,6 +76,8 @@ def test_builds_clean_kpi_and_graph(tmp_path: Path) -> None:
         tasks[0]["task_date"] == "2026-10-15"
     )  # local +05:30 date, not UTC 2026-10-14!
 
-    graph = Graph(GraphFile.model_validate(out.graph_data))
-    assert len(graph.neighbors("CL01", edge_type="governed_by")) == 1
-    assert len(graph.neighbors("CL01:§1.1", edge_type="covers_service")) == 1
+    assert out.row_counts["task_log"] == 1
+    assert out.row_counts["dock_events"] == 1
+    assert len(store.query("SELECT * FROM kpi.task_labour_summary")) == 1
+    assert len(store.query("SELECT * FROM kpi.dock_summary")) == 1
+    assert len(store.query("SELECT * FROM kpi.storage_summary")) == 1

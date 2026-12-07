@@ -1,15 +1,14 @@
 # yaml-language-server: $schema=../../contract/manifest.schema.json
-name: find_billable_events
+name: classify_supervisor_notes
 version: 1.0.0
 description: >
-  Finds candidate billable 3PL events across task_log, dock_events, storage, and
-  supervisor_notes (supporting keyword, model, and model_with_clauses modes for
-  note extraction), plus extracts warehouse-fault notices and sanitizes prompt
-  injections.
+  Classifies free-text warehouse supervisor notes to extract billable extra-work
+  events and warehouse-fault notices, supporting keyword, model, and
+  model_with_clauses modes with prompt-injection sanitization.
 use_when:
-  - Detecting candidate unbilled extra-work events before contract adjudication.
+  - Extracting billable work and fault signals from free-text operational notes.
 not_for:
-  - Calculating final INR charges or auto-add routing.
+  - Querying structured task, dock, or storage tables, or pricing invoice lines.
 inputs:
   - name: clients
     type: list[ClientIn]
@@ -25,9 +24,6 @@ outputs:
   - name: summary
     type: str
 data_needed:
-  - clean.task_log
-  - clean.dock_events
-  - clean.storage
   - clean.supervisor_notes
 writes: []
 needs_approval: false

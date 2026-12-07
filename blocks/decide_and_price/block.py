@@ -76,6 +76,7 @@ class DecidePriceInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     candidates: list[CandidateIn]
+    note_candidates: list[CandidateIn] = Field(default_factory=list)
     rules: list[RuleIn]
     fault_notices: list[FaultNoticeIn]
     graph_data: dict[str, Any] = Field(default_factory=dict)
@@ -224,7 +225,8 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                 fault_by_trailer.setdefault(fn.trailer_id, []).append(fn)
 
         # 3. Merge same_event_twice (task + note on the same client, pallet, service)
-        merged_groups = self._merge_duplicates(inputs.candidates)
+        all_candidates = [*inputs.candidates, *inputs.note_candidates]
+        merged_groups = self._merge_duplicates(all_candidates)
 
         # 4. Prepare Knowledge Graph + Agent tools if enabled & model is set
         graph: Graph | None = ctx.graph

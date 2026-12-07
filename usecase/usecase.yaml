@@ -13,13 +13,24 @@ steps:
   - id: load
     block: load_logistics_kpi
 
+  - id: graph
+    block: build_knowledge_graph
+    inputs:
+      clients: $load.clients
+      warehouses: $load.warehouses
+
   - id: contracts
     block: parse_contract_rules
     inputs:
       clients: $load.clients
 
-  - id: events
-    block: find_billable_events
+  - id: structured_events
+    block: find_structured_events
+    inputs:
+      rules: $contracts.rules
+
+  - id: notes
+    block: classify_supervisor_notes
     settings:
       note_method: model_with_clauses
     inputs:
@@ -32,10 +43,11 @@ steps:
       use_agent: true
       max_agent_cases: 30
     inputs:
-      candidates: $events.candidates
+      candidates: $structured_events.candidates
+      note_candidates: $notes.candidates
       rules: $contracts.rules
-      fault_notices: $events.fault_notices
-      graph_data: $load.graph_data
+      fault_notices: $notes.fault_notices
+      graph_data: $graph.graph_data
 
   - id: route
     block: route_and_report

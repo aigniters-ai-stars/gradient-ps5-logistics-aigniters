@@ -1,34 +1,20 @@
-"""load_logistics_kpi: load raw 3PL tables into clean and KPI layers and build the graph.
+"""load_logistics_kpi: load raw 3PL tables into clean and KPI layers.
 
 Stage 1 of the 3PL billing pipeline:
   - Normalizes raw.clients, raw.warehouses, raw.task_log, raw.dock_events,
     raw.storage, raw.supervisor_notes, and raw.invoice_lines into clean.*
   - Computes KPI tables (kpi.task_labour_summary, kpi.dock_summary, kpi.storage_summary)
-  - Builds a domain Knowledge Graph (client, warehouse, contract, clause, service)
-    from the data files so no pre-built graph.json is required.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from contract.block import Block, BlockContext, BlockResult
-
-CLAUSE_RE = re.compile(r"§\d+\.\d+")
-SERVICE_CODES = (
-    "relabel",
-    "restack",
-    "shrink_wrap",
-    "rush_crossdock",
-    "storage_past_free_days",
-    "dock_time_past_free_time",
-    "after_hours_receiving",
-)
 
 
 class LoadLogisticsInput(BaseModel):
@@ -54,7 +40,6 @@ class LoadLogisticsOutput(BaseModel):
     warehouses: list[WarehouseSpec]
     as_of_date: str
     auto_add_limit_inr: float
-    graph_data: dict[str, Any]
     row_counts: dict[str, int]
     summary: str
 
@@ -62,7 +47,6 @@ class LoadLogisticsOutput(BaseModel):
 class LoadLogisticsSettings(BaseModel):
     default_as_of_date: str = "2026-12-01"
     default_auto_add_limit_inr: float = Field(default=25000.0, gt=0)
-    contracts_folder: str = "contracts"
 
 
 def _parse_iso(ts_val: Any) -> dt.datetime:
@@ -318,11 +302,6 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
             "FROM clean.storage GROUP BY 1, 2",
         )
 
-        # 6. Build Knowledge Graph from data files & contracts
-        graph_data = self._build_graph(
-            clients, warehouses, ctx, settings.contracts_folder
-        )
-
         row_counts = {
             "clients": len(clients),
             "warehouses": len(warehouses),
@@ -334,8 +313,7 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
         }
         summary = (
             f"Loaded clean/KPI layers ({n_tasks} tasks, {n_docks} docks, {n_storage} pallets, "
-            f"{n_notes} notes, {n_invoices} existing invoices) and built graph "
-            f"({len(graph_data['nodes'])} nodes, {len(graph_data['edges'])} edges)."
+            f"{n_notes} notes, {n_invoices} existing invoices)."
         )
         ctx.note(summary)
         return ctx.result(
@@ -344,89 +322,7 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
                 warehouses=warehouses,
                 as_of_date=as_of_date,
                 auto_add_limit_inr=limit_inr,
-                graph_data=graph_data,
                 row_counts=row_counts,
                 summary=summary,
             )
         )
-
-    @staticmethod
-    def _build_graph(
-        clients: list[ClientSpec],
-        warehouses: list[WarehouseSpec],
-        ctx: BlockContext,
-        contracts_folder: str,
-    ) -> dict[str, Any]:
-        nodes: list[dict[str, Any]] = []
-        edges: list[dict[str, Any]] = []
-        seen_nodes: set[str] = set()
-        seen_edges: set[tuple[str, str, str]] = set()
-
-        def add_node(nid: str, ntype: str, props: dict[str, Any]) -> None:
-            if nid not in seen_nodes:
-                seen_nodes.add(nid)
-                nodes.append({"id": nid, "type": ntype, "props": props})
-
-        def add_edge(src: str, tgt: str, etype: str) -> None:
-            key = (src, tgt, etype)
-            if key not in seen_edges:
-                seen_edges.add(key)
-                edges.append({"source": src, "target": tgt, "type": etype})
-
-        for w in warehouses:
-            add_node(
-                w.warehouse_id,
-                "warehouse",
-                {"tz": w.tz, "open_time": w.open_time, "close_time": w.close_time},
-            )
-        for svc in SERVICE_CODES:
-            add_node(f"SVC:{svc}", "service", {"service_code": svc})
-        for c in clients:
-            add_node(
-                c.client_id,
-                "client",
-                {"name": c.name, "contract_file": c.contract_file},
-            )
-            ctr_id = f"CTR:{c.client_id}"
-            add_node(ctr_id, "contract", {"client_id": c.client_id})
-            add_edge(c.client_id, ctr_id, "governed_by")
-
-        # Client <-> Warehouse relationships from operations
-        pairs = ctx.store.query(
-            "SELECT DISTINCT client_id, warehouse_id FROM clean.task_log "
-            "UNION SELECT DISTINCT client_id, warehouse_id FROM clean.dock_events "
-            "UNION SELECT DISTINCT client_id, warehouse_id FROM clean.storage"
-        )
-        for p in pairs:
-            cid, wid = str(p["client_id"]), str(p["warehouse_id"])
-            if cid in seen_nodes and wid in seen_nodes:
-                add_edge(cid, wid, "operates_in")
-
-        # Extract clause -> service links from contract markdown documents
-        docs = ctx.store.documents(contracts_folder)
-        for doc in docs:
-            cid = doc["id"]
-            ctr_id = f"CTR:{cid}"
-            if ctr_id not in seen_nodes:
-                continue
-            for line in doc["text"].splitlines():
-                m = CLAUSE_RE.search(line)
-                if not m:
-                    continue
-                cref = m.group(0)
-                cl_node = f"{cid}:{cref}"
-                svc_match = next((s for s in SERVICE_CODES if s in line), None)
-                add_node(
-                    cl_node,
-                    "clause",
-                    {
-                        "client_id": cid,
-                        "clause_ref": cref,
-                        "service_code": svc_match or "",
-                    },
-                )
-                add_edge(ctr_id, cl_node, "has_clause")
-                if svc_match:
-                    add_edge(cl_node, f"SVC:{svc_match}", "covers_service")
-
-        return {"nodes": nodes, "edges": edges}
