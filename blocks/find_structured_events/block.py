@@ -19,6 +19,7 @@ TASK_TO_SERVICE: dict[str, str] = {
     "RELABEL": "relabel",
     "RESTACK": "restack",
     "SHRINK_WRAP": "shrink_wrap",
+    "XDOCK_RUSH": "rush_crossdock",
     "RUSH_XDOCK": "rush_crossdock",
 }
 

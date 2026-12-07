@@ -41,7 +41,10 @@ SERVICE_UNITS = {
 CLAUSE_RE = re.compile(r"§\d+\.\d+")
 WAREHOUSE_RE = re.compile(r"\bW(?:H)?\d{2}\b")
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-INR_RE = re.compile(r"(?:INR|Rs\.?)\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+MONEY_RE = re.compile(
+    r"(?:(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)|([0-9][0-9,]*(?:\.[0-9]+)?)\s*rupees\b)",
+    re.IGNORECASE,
+)
 
 
 class ClientIn(BaseModel):
@@ -98,6 +101,39 @@ class ParseContractsSettings(BaseModel):
     use_model_repair: bool = True
 
 
+def _parse_money(text: str) -> float | None:
+    m = MONEY_RE.search(text)
+    if not m:
+        return None
+    raw = (m.group(1) or m.group(2) or "").replace(",", "").strip()
+    return float(raw) if raw else None
+
+
+def _parse_table_amount(cell: str) -> float:
+    parsed = _parse_money(cell)
+    if parsed is not None:
+        return parsed
+    cleaned = re.sub(r"[^0-9.]", "", cell)
+    return float(cleaned or 0.0)
+
+
+def _is_exclusion_clause(clean: str) -> bool:
+    if _parse_money(clean) is not None:
+        return False
+    lower = clean.lower()
+    return any(
+        phrase in lower
+        for phrase in (
+            "included in",
+            "not billed",
+            "not charged",
+            "no separate charge",
+            "excluded from invoicing",
+            "excluded from separate billing",
+        )
+    )
+
+
 def _extract_service(text: str) -> str | None:
     lower = text.lower()
     for svc in SERVICE_CODES:
@@ -113,7 +149,9 @@ def _extract_int_after(pattern: str, text: str) -> int:
 
 def _extract_float_after(pattern: str, text: str) -> float:
     m = re.search(pattern, text, re.IGNORECASE)
-    return float(m.group(1)) if m else 0.0
+    if not m:
+        return 0.0
+    return float(m.group(1).replace(",", ""))
 
 
 def _parse_table_row(cid: str, line: str) -> BillingRule | None:
@@ -125,9 +163,9 @@ def _parse_table_row(cid: str, line: str) -> BillingRule | None:
         return None
     wh_m = WAREHOUSE_RE.search(cells[1])
     wid = wh_m.group(0) if wh_m else "ALL"
-    rate = float(cells[4].replace(",", ""))
+    rate = _parse_table_amount(cells[4])
     free = int(float(cells[5] or 0))
-    minimum = float((cells[6] or "0").replace(",", ""))
+    minimum = _parse_table_amount(cells[6] or "0")
     cond = cells[7] if len(cells) > 7 else ""
     biz = "business_hours" in cond.lower()
     return BillingRule(
@@ -172,17 +210,17 @@ def _parse_section_chunk(cid: str, chunk: str) -> BillingRule | None:
         if dates:
             eff_from = dates[0]
 
-    rate_m = INR_RE.search(clean)
-    if rate_m is None:
+    rate = _parse_money(clean)
+    if rate is None:
         return None
-    rate = float(rate_m.group(1))
     free = (
-        _extract_int_after(r"(?:free[_\s]+allowance)\s*[:=]\s*(\d+)", clean)
-        or _extract_int_after(r"free\s+(?:days|hours)\s*[:=]\s*(\d+)", clean)
+        _extract_int_after(r"(?:free[_\s]+allowance)\s*[:=]?\s*(\d+)", clean)
+        or _extract_int_after(r"free\s+(?:days|hours)\s*[:=]?\s*(\d+)", clean)
         or _extract_int_after(r"(\d+)\s+free\s+(?:calendar\s+)?(?:days|hours)", clean)
     )
     minimum = _extract_float_after(
-        r"minimum(?:\s+charge)?\s*[:=]\s*(?:INR\s*)?([0-9]+(?:\.[0-9]+)?)", clean
+        r"minimum(?:\s+charge)?\s*[:=]?\s*(?:INR|Rs\.?|₹)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)",
+        clean,
     )
     biz = "business_hours" in clean.lower()
     quote = " ".join(line.strip() for line in clean.splitlines()[:3] if line.strip())
@@ -289,7 +327,11 @@ class ParseContractRules(Block[ParseContractsInput, ParseContractsOutput]):
                 ctx.note(f"missing contract document for {client.client_id}")
                 continue
             chunks = _split_chunks(doc["text"])
+            client_rules: list[BillingRule] = []
             for cref, chunk in chunks:
+                clean_chunk = chunk.replace("**", "").replace("`", "")
+                if _is_exclusion_clause(clean_chunk):
+                    continue
                 parsed: BillingRule | None = None
                 try:
                     if chunk.lstrip().startswith("|"):
@@ -313,7 +355,21 @@ class ParseContractRules(Block[ParseContractsInput, ParseContractsOutput]):
                 if parsed is None:
                     failed_clauses.append(f"{client.client_id}:{cref}")
                 else:
-                    rules.append(parsed)
+                    client_rules.append(parsed)
+
+            # Inherit allowance, minimum, and business_hours from original clause for rate revisions
+            by_ref = {
+                r.clause_ref: r for r in client_rules if r.replaces_clause is None
+            }
+            for r in client_rules:
+                if r.replaces_clause and r.replaces_clause in by_ref:
+                    orig = by_ref[r.replaces_clause]
+                    if r.free_allowance == 0:
+                        r.free_allowance = orig.free_allowance
+                    if r.minimum_charge == 0.0:
+                        r.minimum_charge = orig.minimum_charge
+                    r.business_hours = r.business_hours or orig.business_hours
+            rules.extend(client_rules)
 
         rows_for_store: list[dict[str, Any]] = [
             {

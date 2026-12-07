@@ -293,3 +293,8 @@ def test_merges_note_candidates_input() -> None:
     assert len(out.decisions) == 1
     assert set(out.decisions[0].source_refs) == {"task:TSK1", "note:NOT_DUP"}
     assert out.decisions[0].charge == 1200.0
+    assert {e.source for e in out.decisions[0].evidence} == {
+        "task_log.csv",
+        "supervisor_notes.csv",
+        "contracts/CL01.md",
+    }

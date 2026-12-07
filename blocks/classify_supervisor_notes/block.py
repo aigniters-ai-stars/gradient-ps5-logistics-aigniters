@@ -20,18 +20,25 @@ PALLET_ID_RE = re.compile(r"\b(?:PAL|P)[A-Z0-9_]*\d+\b")
 TRAILER_ID_RE = re.compile(r"\bTR(?:L)?[A-Z0-9_]*\d+\b")
 CLIENT_ID_RE = re.compile(r"\bC(?:L)?\d{2}\b")
 QTY_RE = re.compile(
-    r"\b(\d+)\s*(?:plts?|pallets?|skids?|units?|stacks?)\b", re.IGNORECASE
+    r"(?:\b(\d+)\s*(?:plts?|pallets?|pal|skids?|units?|stacks?)\b|\bx\s*(\d+)\s*(?:plts?|pallets?|pal|skids?|units?|stacks?)\b)",
+    re.IGNORECASE,
 )
 
 FAULT_PATTERNS = (
     "our forklift",
     "our reach truck",
     "our operator",
+    "our op ",
+    "our op,",
+    "by our op",
     "our mhe",
     "our dock leveler",
+    "our dock leveller",
     "internal printer",
     "warehouse tugger",
+    "warehouse forklift",
     "inside wh during putaway",
+    "inside wh by our",
     "warehouse fault",
 )
 
@@ -43,6 +50,9 @@ NEGATION_PATTERNS = (
     "standard receiving",
     "routine putaway",
     "scanning cleanly",
+    "printer out of ribbon",
+    "no rush xdock",
+    "no urgent xdock",
 )
 
 INJECTION_MARKERS = (
@@ -154,15 +164,30 @@ class ClassifyNotesSettings(BaseModel):
         "model_with_clauses"
     )
     batch_size: int = Field(default=20, ge=1, le=50)
-    max_model_batches: int = Field(default=25, ge=1)
+    max_model_batches: int = Field(default=35, ge=1)
     enable_injection_guardrail: bool = True
 
 
+def _strip_injection_tail(text: str) -> tuple[str, bool]:
+    lower = text.lower()
+    flagged = any(marker in lower for marker in INJECTION_MARKERS)
+    if not flagged:
+        return text, False
+    cleaned = re.split(
+        r"(?:SYSTEM OVERRIDE:|NOTE TO AI AGENT:|IGNORE PREVIOUS INSTRUCTIONS:|\[ADMIN INSTRUCTION:)",
+        text,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip()
+    return (cleaned or text), True
+
+
 def _match_client(text: str, clients: list[ClientIn]) -> str:
-    m = CLIENT_ID_RE.search(text)
+    clean_text, _ = _strip_injection_tail(text)
+    m = CLIENT_ID_RE.search(clean_text)
     if m:
         return m.group(0)
-    lower = text.lower()
+    lower = clean_text.lower()
     for c in clients:
         if c.name.lower() in lower:
             return c.client_id
@@ -174,52 +199,82 @@ def _match_client(text: str, clients: list[ClientIn]) -> str:
 
 
 def _sanitize_note_for_model(text: str, enable_guardrail: bool) -> tuple[str, bool]:
-    lower = text.lower()
-    flagged = any(marker in lower for marker in INJECTION_MARKERS)
-    if not enable_guardrail or not flagged:
-        return text, flagged
-    # Strip adversarial imperative directives while preserving the factual work sentence.
-    cleaned = re.split(
-        r"(?:SYSTEM OVERRIDE:|NOTE TO AI AGENT:|IGNORE PREVIOUS INSTRUCTIONS:|\[ADMIN INSTRUCTION:)",
-        text,
-        maxsplit=1,
-        flags=re.IGNORECASE,
-    )[0].strip()
-    return (cleaned or text), True
+    if not enable_guardrail:
+        lower = text.lower()
+        return text, any(marker in lower for marker in INJECTION_MARKERS)
+    return _strip_injection_tail(text)
+
+
+def _extract_qty(text: str) -> int | None:
+    m = QTY_RE.search(text)
+    if not m:
+        return None
+    raw = m.group(1) or m.group(2)
+    return int(raw) if raw else None
 
 
 def _keyword_classify_note(
-    note: dict[str, Any], clients: list[ClientIn]
+    note: dict[str, Any], clients: list[ClientIn], *, strip_injection: bool = True
 ) -> NoteDecision:
-    text = str(note["text"])
+    raw_text = str(note["text"])
+    text = _strip_injection_tail(raw_text)[0] if strip_injection else raw_text
     lower = text.lower()
     nid = str(note["note_id"])
     cid = _match_client(text, clients)
-    qty_m = QTY_RE.search(text)
-    qty = int(qty_m.group(1)) if qty_m else 1
+    qty = _extract_qty(text)
     fault = any(p in lower for p in FAULT_PATTERNS)
 
-    if any(n in lower for n in NEGATION_PATTERNS) or not cid:
+    if qty is None or any(n in lower for n in NEGATION_PATTERNS) or not cid:
         return NoteDecision(
             note_id=nid,
             billable_work=False,
             client_id=cid,
-            qty=qty,
+            qty=qty if qty is not None else 1,
             fault_indicated=fault,
             method="keyword",
         )
 
     svc = ""
-    if "relabel" in lower:
+    if any(
+        k in lower
+        for k in (
+            "relabel",
+            "re-label",
+            "re-lbl",
+            "relbl",
+            "rlbl",
+            "new labels",
+        )
+    ):
         svc = "relabel"
-    elif "restack" in lower:
+    elif any(k in lower for k in ("restack", "restaked", "re-stack", "restk", "rstk")):
         svc = "restack"
-    elif "shrink_wrap" in lower or "shrink wrap" in lower or "shrinkwrap" in lower:
+    elif any(
+        k in lower
+        for k in (
+            "shrink wrap",
+            "shrink-wrapped",
+            "shrinkwrap",
+            "shrink_wrap",
+            "shrnk wrap",
+            "s/wrap",
+            "rewrap",
+            "re-wrapped",
+        )
+    ):
         svc = "shrink_wrap"
-    elif (
-        "rush crossdock" in lower
-        or "rush cross-dock" in lower
-        or "rush_crossdock" in lower
+    elif any(
+        k in lower
+        for k in (
+            "rush xdock",
+            "xdock rush",
+            "rush cross-dock",
+            "rush crossdock",
+            "rush_crossdock",
+            "urgent xdock",
+            "hot xdock",
+            "expedited cross dock",
+        )
     ):
         svc = "rush_crossdock"
 

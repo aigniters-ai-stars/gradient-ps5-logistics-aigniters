@@ -34,7 +34,7 @@ settings:
   batch_size:
     default: 20
   max_model_batches:
-    default: 25
+    default: 35
   enable_injection_guardrail:
     default: true
 use_case_types:

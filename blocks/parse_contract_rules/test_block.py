@@ -90,3 +90,48 @@ def test_parses_varied_formats_and_repairs_bad_clause(tmp_path: Path) -> None:
     assert rc.rate == 230.0
     stored = store.query("SELECT COUNT(*) AS n FROM clean.contract_rules")
     assert stored[0]["n"] == 5
+
+
+def test_handles_indian_currency_exclusion_clauses_and_revision_inheritance(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts" / "CL02.md").write_text(
+        "# Warehousing services agreement: Brightkettle Home Appliances (CL02)\n"
+        "## Exclusions\n"
+        "§9.1 Service `rush_crossdock` at WH01 and WH02 is included in the base fee and not billed separately.\n"
+        "## Clauses\n"
+        "§1.1 covers `relabel` at WH01. Rate is Rs. 1,250 per pallet. Minimum charge: ₹2,500.\n"
+        "§6.1 covers `dock_time_past_free_time` at WH01. Rate is 1,500 rupees per started hour. Free allowance: 2. Counted in business_hours only.\n"
+        "## Rate revisions\n"
+        "§8.1 Effective 2026-10-15, replaces §6.1 for `dock_time_past_free_time` at WH01: new rate ₹1,750 per started hour.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "clients.csv").write_text(
+        "client_id,name,contract_file\nCL02,Brightkettle Home Appliances,contracts/CL02.md\n",
+        encoding="utf-8",
+    )
+    store = Store(dry_run=True)
+    store.load_dir(tmp_path)
+    out = (
+        ParseContractRules()
+        .run(
+            ParseContractsInput(
+                clients=[
+                    ClientIn(
+                        client_id="CL02",
+                        name="Brightkettle Home Appliances",
+                        contract_file="contracts/CL02.md",
+                    )
+                ]
+            ),
+            make_context(store=store),
+        )
+        .output
+    )
+    assert out.failed_clauses == []
+    assert len(out.rules) == 3
+    rev = next(r for r in out.rules if r.clause_ref == "§8.1")
+    assert rev.rate == 1750.0
+    assert rev.free_allowance == 2
+    assert rev.business_hours is True

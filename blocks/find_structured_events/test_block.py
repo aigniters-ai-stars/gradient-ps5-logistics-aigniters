@@ -33,6 +33,28 @@ def _setup_store() -> Store:
                 "labour_minutes": 10.0,
                 "operator_id": "OP01",
             },
+            {
+                "task_id": "TSK3",
+                "warehouse_id": "WH01",
+                "client_id": "CL01",
+                "ts": "2026-10-05T11:30:00+05:30",
+                "task_date": "2026-10-05",
+                "task_code": "XDOCK_RUSH",
+                "pallet_id": "PAL3",
+                "labour_minutes": 15.0,
+                "operator_id": "OP002",
+            },
+            {
+                "task_id": "TSK4",
+                "warehouse_id": "WH01",
+                "client_id": "CL01",
+                "ts": "2026-10-05T11:45:00+05:30",
+                "task_date": "2026-10-05",
+                "task_code": "XDOCK",
+                "pallet_id": "PAL4",
+                "labour_minutes": 12.0,
+                "operator_id": "OP002",
+            },
         ],
     )
     store.write_query("clean.task_log", "SELECT * FROM raw.task_log")
@@ -120,11 +142,13 @@ def test_finds_structured_candidates_deterministically() -> None:
     )
 
     refs = {c.event_ref: c for c in out.candidates}
-    assert out.task_count == 1
+    assert out.task_count == 2
     assert out.dock_count == 2
     assert out.storage_count == 1
     assert "task:TSK1" in refs
     assert "task:TSK2" not in refs
+    assert refs["task:TSK3"].service_code == "rush_crossdock"
+    assert "task:TSK4" not in refs  # standard XDOCK is routine
     assert refs["dock:DCK1"].service_code == "after_hours_receiving"
     assert refs["dock:DCK2"].qty == 1.0  # 180 biz mins - 120 free mins = 60m = 1 hr
     assert refs["storage:PAL9"].qty == 5.0

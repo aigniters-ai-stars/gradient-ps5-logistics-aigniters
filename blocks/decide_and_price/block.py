@@ -358,7 +358,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                     refs.append(c.event_ref)
                     evs.append(
                         Evidence(
-                            source="supervisor_notes",
+                            source="supervisor_notes.csv",
                             id=c.source_id,
                             quote=c.quote,
                         )
@@ -373,10 +373,10 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
     @staticmethod
     def _source_table(source_type: str) -> str:
         return {
-            "task": "task_log",
-            "dock": "dock_events",
-            "storage": "storage",
-            "note": "supervisor_notes",
+            "task": "task_log.csv",
+            "dock": "dock_events.csv",
+            "storage": "storage.csv",
+            "note": "supervisor_notes.csv",
         }[source_type]
 
     def _adjudicate_with_rules(
@@ -423,7 +423,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
 
         if c.fault_indicated or faults:
             fault_ev = [
-                Evidence(source="supervisor_notes", id=fn.note_id, quote=fn.quote)
+                Evidence(source="supervisor_notes.csv", id=fn.note_id, quote=fn.quote)
                 for fn in faults
             ]
             return PricedDecision(
@@ -630,7 +630,9 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                     *ev,
                     *(
                         Evidence(
-                            source="supervisor_notes", id=fn.note_id, quote=fn.quote
+                            source="supervisor_notes.csv",
+                            id=fn.note_id,
+                            quote=fn.quote,
                         )
                         for fn in faults
                     ),
