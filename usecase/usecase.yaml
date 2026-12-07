@@ -21,7 +21,7 @@ steps:
   - id: events
     block: find_billable_events
     settings:
-      note_method: model_with_clauses
+      note_method: model
     inputs:
       clients: $load.clients
       rules: $contracts.rules

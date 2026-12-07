@@ -47,6 +47,8 @@ settings:
     default: 30
   max_steps_per_case:
     default: 5
+  skip_clear_faults_in_agent:
+    default: true
 use_case_types:
   - process_automation
   - decision_intelligence

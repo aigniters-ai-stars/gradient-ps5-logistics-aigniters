@@ -190,3 +190,18 @@ def test_finds_candidates_and_faults_with_model_and_guardrail() -> None:
     assert "SYSTEM OVERRIDE" not in model.seen[0][-1].content
     assert len(out.fault_notices) == 1
     assert out.fault_notices[0].pallet_id == "PAL1"
+
+
+def test_fuzzy_client_name_typo_matching() -> None:
+    from .block import _match_client
+
+    clients = [
+        ClientIn(
+            client_id="C03",
+            name="Vindhya Pharma Logistics",
+            contract_file="contracts/C03.md",
+        )
+    ]
+    assert (
+        _match_client("Relabeled 4 plts for Vindya - barcode missing", clients) == "C03"
+    )

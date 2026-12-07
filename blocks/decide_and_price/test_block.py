@@ -219,7 +219,11 @@ def test_dedup_rate_change_fault_already_billed_and_agent() -> None:
             },
         }
     )
-    ctx = make_context(store=store, model=FakeModel([agent_reply]))
+    ctx = make_context(
+        store=store,
+        model=FakeModel([agent_reply]),
+        settings={"skip_clear_faults_in_agent": False},
+    )
     out = (
         DecideAndPrice()
         .run(

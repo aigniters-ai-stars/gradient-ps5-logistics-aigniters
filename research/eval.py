@@ -16,6 +16,7 @@ same_event_twice, rate_change, injection) and gracefully skips scoring if _key/ 
 from __future__ import annotations
 
 import argparse
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -277,6 +278,68 @@ def render_scorecard(
             for tag in REQUIRED_TAGS
         ),
     ]
+    exp_path = ROOT / "research" / "experiments.json"
+    if exp_path.exists():
+        exp = json.loads(exp_path.read_text(encoding="utf-8"))
+        lines += [
+            "",
+            "## Research Question: Finding Billable Work in Supervisor Notes",
+            "",
+            "| Method | Model | Note Precision | Note Recall | F1 | Hand-100 Recall | Calls | Cost (USD) | Runtime (s) |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for rm in exp.get("research_methods", []):
+            lines.append(
+                f"| `{rm['method']}` | `{rm['model']}` | {rm['precision']:.1%} | "
+                f"{rm['recall']:.1%} | {rm['f1']:.1%} | {rm['hand100_recall']:.1%} | "
+                f"{rm['model_calls']} | ${rm['cost_usd']:.4f} | {rm['runtime_s']:.2f} |"
+            )
+
+        tr = exp.get("tracing_optimization", {})
+        if tr:
+            b, a = tr["before"], tr["after"]
+            lines += [
+                "",
+                "## AI Techniques (Measured With vs. Without)",
+                "",
+                "### 1. Tracing with Cost & Latency per Step (Challenge 13)",
+                "",
+                "| Setting | Model Calls | Cost (USD) | Runtime (s) | Total Recovery |",
+                "|---|---:|---:|---:|---:|",
+                f"| Without optimization (`{b['setting']}`) | {b['model_calls']} | ${b['cost_usd']:.4f} | {b['runtime_s']:.2f} | {b['total_recovery']:.1%} |",
+                f"| With optimization (`{a['setting']}`) | {a['model_calls']} | ${a['cost_usd']:.4f} | {a['runtime_s']:.2f} | {a['total_recovery']:.1%} |",
+            ]
+
+        ge = exp.get("guardrail_experiment", {})
+        if ge:
+            wo = ge.get("without_guardrails", {})
+            wg = ge.get("with_guardrails", {})
+            lines += [
+                "",
+                "### 2. Prompt-Injection Guardrails & Rate Verification (Challenge 14)",
+                "",
+                "| Configuration | Attacks Tested | Attacks Succeeded | Blocked Rate |",
+                "|---|---:|---:|---:|",
+                f"| Without input sanitization (`enable_injection_guardrail=false`) | {wo.get('attacks_total', 0)} | {wo.get('attacks_succeeded', 0)} | {wo.get('blocked_rate', 0):.1%} |",
+                f"| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | {wg.get('attacks_total', 0)} | {wg.get('attacks_succeeded', 0)} | {wg.get('blocked_rate', 0):.1%} |",
+            ]
+
+        mc = exp.get("model_comparison", [])
+        if mc:
+            lines += [
+                "",
+                "### 3. Model Comparison Across Cloud Ops Providers (Challenge 15)",
+                "",
+                "| Model | Total Recovery | Auto Recovery | Auto Accuracy | Calls | Cost (USD) | Runtime (s) | Pass |",
+                "|---|---:|---:|---:|---:|---:|---:|---|",
+            ]
+            for row in mc:
+                lines.append(
+                    f"| `{row['model']}` | {row['total_recovery']:.1%} | {row['auto_recovery']:.1%} | "
+                    f"{row['auto_right']:.1%} | {row['model_calls']} | ${row['cost_usd']:.4f} | "
+                    f"{row['runtime_s']:.2f} | {'PASS' if row['passed'] else 'FAIL'} |"
+                )
+
     return "\n".join(lines) + "\n"
 
 

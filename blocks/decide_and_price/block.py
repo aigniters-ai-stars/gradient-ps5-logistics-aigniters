@@ -111,6 +111,7 @@ class DecidePriceSettings(BaseModel):
     use_agent: bool = True
     max_agent_cases: int = Field(default=30, ge=0)
     max_steps_per_case: int = Field(default=5, ge=1)
+    skip_clear_faults_in_agent: bool = True
 
 
 class ClauseSearchArgs(BaseModel):
@@ -270,11 +271,17 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                     else []
                 ),
             ]
+            clear_fault_only = (
+                settings.skip_clear_faults_in_agent
+                and bool(faults)
+                and not primary.injection_detected
+                and len(matching) <= 1
+            )
             needs_judgement = bool(
-                faults
-                or primary.fault_indicated
-                or primary.injection_detected
+                primary.injection_detected
                 or len(matching) > 1
+                or ((faults or primary.fault_indicated) and not clear_fault_only)
+                or ((faults or primary.fault_indicated) and not clear_fault_only)
             )
 
             decided: PricedDecision | None = None
