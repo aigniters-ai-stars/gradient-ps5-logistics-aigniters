@@ -2,38 +2,50 @@
 name: route_and_report
 version: 1.0.0
 description: >
-  Routes billable invoice lines under the auto_add_limit_inr (<= 25,000 INR and
-  matching exactly one clause) to auto_added and routes all exceptions to the
-  analyst queue, enforces zero duplicate references, writes KPI revenue tables,
-  and outputs invoice lines and a revenue recovery report to the outbox.
+  Routes validated billable items within the configured monetary threshold and
+  single-rule match to auto_added while escalating high-value, ambiguous, or
+  unverified items to the analyst queue. Enforces cross-reference deduplication,
+  mandatory evidence citations, KPI revenue tables, and outbox audit reports.
 use_when:
-  - Enforcing unattended auto-add limits and producing final billing outputs and reports.
+  - Enforcing unattended auto-approval thresholds and routing exceptions to an analyst queue.
+  - Preventing duplicate billing across aliased event references and producing audit-ready reports.
 not_for:
-  - Parsing contracts or adjudicating raw warehouse events.
+  - Parsing raw contracts, extracting unstructured notes, or adjudicating event eligibility.
 inputs:
   - name: decisions
     type: list[PricedDecisionIn]
+    description: Adjudicated candidate decisions with pricing, rule counts, and evidence citations.
   - name: auto_add_limit_inr
     type: float
+    description: Maximum INR amount eligible for unattended auto_added routing on single-rule matches.
 outputs:
   - name: lines
     type: list[InvoiceLineResult]
+    description: Final deduplicated billable records with route assignment and evidence citations.
   - name: auto_added_count
     type: int
+    description: Count of lines routed to auto_added.
   - name: analyst_count
     type: int
+    description: Count of lines routed to the analyst exception queue.
   - name: auto_added_inr
     type: float
+    description: Total INR value of auto_added lines.
   - name: analyst_inr
     type: float
+    description: Total INR value of analyst-routed lines.
   - name: total_recovered_inr
     type: float
+    description: Combined INR value across auto_added and analyst lines.
   - name: by_client
     type: dict[str, float]
+    description: Recovered INR total grouped by client_id.
   - name: by_clause
     type: dict[str, float]
+    description: Recovered INR total grouped by client_id:clause_ref.
   - name: summary
     type: str
+    description: Markdown summary report of recovered revenue and top clauses.
 data_needed: []
 writes:
   - kpi.recovered_revenue_by_client
@@ -45,5 +57,7 @@ needs_approval: false
 settings:
   limit_override_inr:
     default: null
+    description: Optional positive INR threshold overriding inputs.auto_add_limit_inr.
 use_case_types:
   - process_automation
+  - decision_intelligence
