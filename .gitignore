@@ -27,3 +27,9 @@ examples/*/research/results.json
 .DS_Store
 Thumbs.db
 *.log
+
+# Frontend
+node_modules/
+frontend/*/dist/
+frontend/*/.vite/
+*.tsbuildinfo
