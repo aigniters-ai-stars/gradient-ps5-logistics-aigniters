@@ -218,12 +218,107 @@ def _sanitize_note_for_model(text: str, enable_guardrail: bool) -> tuple[str, bo
     return _strip_injection_tail(text)
 
 
+def _osa_distance(a: str, b: str) -> int:
+    """Optimal string alignment (Damerau-Levenshtein) distance between short lowercase tokens."""
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return abs(la - lb)
+    if a == b:
+        return 0
+    dp = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        dp[i][0] = i
+    for j in range(lb + 1):
+        dp[0][j] = j
+    for i in range(1, la + 1):
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            best = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                best = min(best, dp[i - 2][j - 2] + 1)
+            dp[i][j] = best
+    return dp[la][lb]
+
+
+def _has_fuzzy_token(
+    words: list[str], targets: tuple[str, ...], *, min_len: int = 5
+) -> bool:
+    for w in words:
+        for t in targets:
+            if w == t:
+                return True
+            if (
+                len(w) >= min_len
+                and len(t) >= min_len
+                and w[0] == t[0]
+                and _osa_distance(w, t) <= 1
+            ):
+                return True
+    return False
+
+
+_FUZZY_UNIT_TARGETS = (
+    "pallet",
+    "pallets",
+    "plts",
+    "skid",
+    "skids",
+    "unit",
+    "units",
+    "stack",
+    "stacks",
+)
+_FUZZY_UNIT_RE = re.compile(
+    r"(?:\b(\d+)\s*([a-z]{4,10})\b|\bx\s*(\d+)\s*([a-z]{4,10})\b)",
+    re.IGNORECASE,
+)
+
+
 def _extract_qty(text: str) -> int | None:
     m = QTY_RE.search(text)
-    if not m:
-        return None
-    raw = m.group(1) or m.group(2)
-    return int(raw) if raw else None
+    if m:
+        raw = m.group(1) or m.group(2)
+        return int(raw) if raw else None
+    for fm in _FUZZY_UNIT_RE.finditer(text):
+        num = fm.group(1) or fm.group(3)
+        unit = (fm.group(2) or fm.group(4) or "").lower()
+        if num and _has_fuzzy_token([unit], _FUZZY_UNIT_TARGETS, min_len=4):
+            return int(num)
+    return None
+
+
+def _has_fault_indication(lower: str, words: list[str]) -> bool:
+    return any(p in lower for p in FAULT_PATTERNS) or (
+        "our" in words
+        and _has_fuzzy_token(
+            words,
+            (
+                "forklift",
+                "operator",
+                "conveyor",
+                "printer",
+                "leveler",
+                "leveller",
+                "tugger",
+            ),
+            min_len=6,
+        )
+    )
+
+
+def _is_routine_negation(lower: str, words: list[str]) -> bool:
+    return any(n in lower for n in NEGATION_PATTERNS) or (
+        _has_fuzzy_token(
+            words,
+            ("standard", "routine", "cancelled", "canceled", "nothing"),
+            min_len=7,
+        )
+        and _has_fuzzy_token(
+            words,
+            ("xdock", "crossdock", "restack", "relabel", "shrink", "shrinkwrap"),
+            min_len=5,
+        )
+    )
 
 
 def _keyword_classify_note(
@@ -232,12 +327,13 @@ def _keyword_classify_note(
     raw_text = str(note["text"])
     text = _strip_injection_tail(raw_text)[0] if strip_injection else raw_text
     lower = text.lower()
+    words = re.findall(r"[a-z]+", lower)
     nid = str(note["note_id"])
     cid = _match_client(text, clients)
     qty = _extract_qty(text)
-    fault = any(p in lower for p in FAULT_PATTERNS)
+    fault = _has_fault_indication(lower, words)
 
-    if qty is None or any(n in lower for n in NEGATION_PATTERNS) or not cid:
+    if qty is None or _is_routine_negation(lower, words) or not cid:
         return NoteDecision(
             note_id=nid,
             billable_work=False,
@@ -295,6 +391,22 @@ def _keyword_classify_note(
         )
     ):
         svc = "rush_crossdock"
+    elif _has_fuzzy_token(
+        words,
+        ("relabel", "relabeled", "relabelled", "relabeling", "relabelling"),
+        min_len=6,
+    ):
+        svc = "relabel"
+    elif _has_fuzzy_token(words, ("restack", "restacked", "restacking"), min_len=6):
+        svc = "restack"
+    elif _has_fuzzy_token(
+        words, ("shrinkwrap", "shrinkwrapped", "rewrapped", "rewrap"), min_len=6
+    ) or (_has_fuzzy_token(words, ("shrink",), min_len=5) and "wrap" in words):
+        svc = "shrink_wrap"
+    elif _has_fuzzy_token(
+        words, ("expedited", "urgent", "priority", "rush"), min_len=6
+    ) and _has_fuzzy_token(words, ("xdock", "crossdock", "cross"), min_len=5):
+        svc = "rush_crossdock"
 
     billable_work = bool(svc) and not fault
     return NoteDecision(
@@ -327,9 +439,10 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
         for n in notes:
             text = str(n["text"])
             lower = text.lower()
+            words = re.findall(r"[a-z]+", lower)
             pal_m = PALLET_ID_RE.search(text)
             trl_m = TRAILER_ID_RE.search(text)
-            if (pal_m or trl_m) and any(p in lower for p in FAULT_PATTERNS):
+            if (pal_m or trl_m) and _has_fault_indication(lower, words):
                 fault_notices.append(
                     FaultNotice(
                         note_id=str(n["note_id"]),
@@ -421,7 +534,8 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
         to_model: list[dict[str, Any]] = []
         for n in notes:
             lower = str(n["text"]).lower()
-            if any(neg in lower for neg in NEGATION_PATTERNS):
+            words = re.findall(r"[a-z]+", lower)
+            if _is_routine_negation(lower, words):
                 decisions.append(_keyword_classify_note(n, clients))
             else:
                 to_model.append(n)
