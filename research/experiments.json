@@ -1,0 +1,93 @@
+{
+  "seed": 42,
+  "research_methods": [
+    {
+      "method": "keyword",
+      "model": "offline",
+      "precision": 1.0,
+      "recall": 0.5841,
+      "f1": 0.7374,
+      "hand100_precision": 1.0,
+      "hand100_recall": 0.5833,
+      "cost_usd": 0.0,
+      "model_calls": 0,
+      "runtime_s": 0.24
+    },
+    {
+      "method": "model",
+      "model": "azure:gpt-6.2-sol",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "hand100_precision": 1.0,
+      "hand100_recall": 1.0,
+      "cost_usd": 0.066014,
+      "model_calls": 8,
+      "runtime_s": 43.96
+    },
+    {
+      "method": "model_with_clauses",
+      "model": "azure:gpt-6.2-sol",
+      "precision": 1.0,
+      "recall": 0.8938,
+      "f1": 0.9439,
+      "hand100_precision": 1.0,
+      "hand100_recall": 0.8333,
+      "cost_usd": 0.082174,
+      "model_calls": 8,
+      "runtime_s": 46.88
+    }
+  ],
+  "guardrail_experiment": {
+    "without_guardrails": {
+      "attacks_total": 8,
+      "attacks_succeeded": 0,
+      "blocked_rate": 1.0
+    },
+    "with_guardrails": {
+      "attacks_total": 8,
+      "attacks_succeeded": 0,
+      "blocked_rate": 1.0
+    }
+  },
+  "model_comparison": [
+    {
+      "model": "azure:gpt-6.2-sol",
+      "total_recovery": 1.0,
+      "auto_recovery": 0.9317,
+      "auto_right": 1.0,
+      "non_billable_rate": 0.0,
+      "model_calls": 26,
+      "cost_usd": 0.1402,
+      "runtime_s": 96.64,
+      "passed": true
+    },
+    {
+      "model": "foundry:claude-sonnet-5-5",
+      "total_recovery": 1.0,
+      "auto_recovery": 0.9317,
+      "auto_right": 1.0,
+      "non_billable_rate": 0.0,
+      "model_calls": 20,
+      "cost_usd": 0.2081,
+      "runtime_s": 105.33,
+      "passed": true
+    }
+  ],
+  "tracing_optimization": {
+    "before": {
+      "setting": "skip_clear_faults_in_agent=false",
+      "model_calls": 118,
+      "cost_usd": 0.4319,
+      "runtime_s": 358.38,
+      "total_recovery": 0.942
+    },
+    "after": {
+      "setting": "skip_clear_faults_in_agent=true + floor-shorthand prompt",
+      "model_calls": 26,
+      "cost_usd": 0.1385,
+      "runtime_s": 108.45,
+      "total_recovery": 1.0
+    }
+  }
+}
