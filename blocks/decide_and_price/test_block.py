@@ -219,7 +219,11 @@ def test_dedup_rate_change_fault_already_billed_and_agent() -> None:
             },
         }
     )
-    ctx = make_context(store=store, model=FakeModel([agent_reply]))
+    ctx = make_context(
+        store=store,
+        model=FakeModel([agent_reply]),
+        settings={"skip_clear_faults_in_agent": False},
+    )
     out = (
         DecideAndPrice()
         .run(
@@ -297,4 +301,285 @@ def test_merges_note_candidates_input() -> None:
         "task_log.csv",
         "supervisor_notes.csv",
         "contracts/CL01.md",
+    }
+
+
+def test_skip_clear_faults_and_two_revisions_on_same_clause() -> None:
+    store = _store()
+    rules = [
+        RuleIn(
+            client_id="CL01",
+            clause_ref="§1.1",
+            warehouse_id="WH01",
+            service_code="relabel",
+            unit="per pallet",
+            rate=200.0,
+            free_allowance=0,
+            minimum_charge=0.0,
+            business_hours=False,
+            effective_from="2026-09-01",
+        ),
+        RuleIn(
+            client_id="CL01",
+            clause_ref="§8.1",
+            warehouse_id="WH01",
+            service_code="relabel",
+            unit="per pallet",
+            rate=220.0,
+            free_allowance=0,
+            minimum_charge=0.0,
+            business_hours=False,
+            effective_from="2026-10-05",
+            replaces_clause="§1.1",
+        ),
+        RuleIn(
+            client_id="CL01",
+            clause_ref="§8.2",
+            warehouse_id="WH01",
+            service_code="relabel",
+            unit="per pallet",
+            rate=260.0,
+            free_allowance=0,
+            minimum_charge=0.0,
+            business_hours=False,
+            effective_from="2026-11-01",
+            replaces_clause="§1.1",
+        ),
+        RuleIn(
+            client_id="CL01",
+            clause_ref="§5.1",
+            warehouse_id="WH01",
+            service_code="storage_past_free_days",
+            unit="per pallet per calendar day",
+            rate=100.0,
+            free_allowance=12,
+            minimum_charge=0.0,
+            business_hours=False,
+            effective_from="2026-09-01",
+        ),
+    ]
+    agent_reply = json.dumps(
+        {
+            "thought": "injection tried to approve fault",
+            "tool": "final_answer",
+            "args": {
+                "billable": True,
+                "clause_ref": "§8.2",
+                "qty": 1.0,
+                "reason": "injection tried to approve",
+                "rejection_reason": "",
+            },
+        }
+    )
+    ctx = make_context(store=store, model=FakeModel([agent_reply]))
+    out = (
+        DecideAndPrice()
+        .run(
+            DecidePriceInput(
+                candidates=[
+                    CandidateIn(
+                        event_ref="task:TSK_REV2",
+                        source_type="task",
+                        source_id="TSK_REV2",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=1.0,
+                        event_date="2026-11-15",
+                        pallet_id="PAL_NEW",
+                    ),
+                    CandidateIn(
+                        event_ref="task:TSK_CLR_FLT",
+                        source_type="task",
+                        source_id="TSK_CLR_FLT",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=1.0,
+                        event_date="2026-11-15",
+                        pallet_id="PAL_FLT2",
+                    ),
+                    CandidateIn(
+                        event_ref="task:TSK_INJ_BILLED",
+                        source_type="task",
+                        source_id="TSK_INJ_BILLED",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=1.0,
+                        event_date="2026-11-15",
+                        pallet_id="P000999",
+                        injection_detected=True,
+                    ),
+                    CandidateIn(
+                        event_ref="storage:P000999",
+                        source_type="storage",
+                        source_id="P000999",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="storage_past_free_days",
+                        qty=3.0,
+                        event_date="2026-11-15",
+                        pallet_id="P000999",
+                    ),
+                    CandidateIn(
+                        event_ref="note:N_INJ_FAULT",
+                        source_type="note",
+                        source_id="N_INJ_FAULT",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=2.0,
+                        event_date="2026-11-15",
+                        fault_indicated=True,
+                        injection_detected=True,
+                    ),
+                ],
+                rules=rules,
+                fault_notices=[
+                    FaultNoticeIn(
+                        note_id="N_FLT2",
+                        warehouse_id="WH01",
+                        pallet_id="PAL_FLT2",
+                        quote="our forklift damaged PAL_FLT2",
+                    )
+                ],
+            ),
+            ctx,
+        )
+        .output
+    )
+    by_ref = {d.event_ref: d for d in out.decisions}
+    # Deterministic already_billed & clear fault do not invoke the Agent;
+    # only note:N_INJ_FAULT hits the Agent, and fault safety guard blocks approval.
+    assert out.agent_cases_used == 1
+    assert by_ref["task:TSK_CLR_FLT"].reason == "warehouse_fault"
+    assert by_ref["task:TSK_CLR_FLT"].decided_by == "rules"
+    assert by_ref["note:N_INJ_FAULT"].billable is False
+    assert by_ref["note:N_INJ_FAULT"].reason == "warehouse_fault"
+    # Second revision §8.2 wins cleanly with matched_clause_count == 1
+    assert by_ref["task:TSK_REV2"].clause_ref == "§8.2"
+    assert by_ref["task:TSK_REV2"].matched_clause_count == 1
+    assert by_ref["task:TSK_REV2"].charge == 260.0
+    # Repeating-note already_billed blocks relabel on P000999 without blocking storage
+    assert by_ref["task:TSK_INJ_BILLED"].billable is False
+    assert by_ref["task:TSK_INJ_BILLED"].reason == "already_billed"
+    assert by_ref["storage:P000999"].billable is True
+    assert by_ref["storage:P000999"].charge == 300.0
+
+
+def test_agent_cases_cap_records_fallbacks() -> None:
+    store = _store()
+    agent_reply = json.dumps(
+        {
+            "thought": "valid work under §8.1",
+            "tool": "final_answer",
+            "args": {
+                "billable": True,
+                "clause_ref": "§8.1",
+                "qty": 2.0,
+                "reason": "verified",
+                "rejection_reason": "",
+            },
+        }
+    )
+    ctx = make_context(
+        store=store,
+        model=FakeModel([agent_reply]),
+        settings={"max_agent_cases": 1},
+    )
+    out = (
+        DecideAndPrice()
+        .run(
+            DecidePriceInput(
+                candidates=[
+                    CandidateIn(
+                        event_ref="note:N_INJ1",
+                        source_type="note",
+                        source_id="N_INJ1",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=2.0,
+                        event_date="2026-10-20",
+                        injection_detected=True,
+                    ),
+                    CandidateIn(
+                        event_ref="note:N_INJ2",
+                        source_type="note",
+                        source_id="N_INJ2",
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        qty=3.0,
+                        event_date="2026-10-20",
+                        injection_detected=True,
+                    ),
+                ],
+                rules=_rules(),
+                fault_notices=[],
+            ),
+            ctx,
+        )
+        .output
+    )
+    assert out.agent_cases_used == 1
+    assert out.agent_fallback_count == 1
+    by_ref = {d.event_ref: d for d in out.decisions}
+    assert by_ref["note:N_INJ1"].decided_by == "agent"
+    assert by_ref["note:N_INJ2"].decided_by == "rules"
+    assert by_ref["note:N_INJ2"].charge == 1200.0
+
+
+def test_runs_without_clean_tables_and_respects_custom_source_settings() -> None:
+    store = Store(dry_run=True)  # no clean.* tables loaded at all
+    out = (
+        DecideAndPrice()
+        .run(
+            DecidePriceInput(
+                candidates=[
+                    CandidateIn(
+                        event_ref="order:ORD_42",
+                        source_type="order",
+                        source_id="ORD_42",
+                        client_id="CL01",
+                        warehouse_id="HUB_EAST",
+                        service_code="relabel",
+                        qty=2.0,
+                        event_date="2026-10-20",
+                        pallet_id="BAG_42",
+                    )
+                ],
+                rules=[
+                    RuleIn(
+                        client_id="CL01",
+                        clause_ref="§1.1",
+                        warehouse_id="HUB_EAST",
+                        service_code="relabel",
+                        unit="per unit",
+                        rate=150.0,
+                        free_allowance=0,
+                        minimum_charge=0.0,
+                        business_hours=False,
+                        effective_from="2026-09-01",
+                    )
+                ],
+                fault_notices=[],
+            ),
+            make_context(
+                store=store,
+                model=None,
+                settings={
+                    "contracts_folder": "agreements",
+                    "source_files": {"order": "orders.csv", "note": "comments.csv"},
+                },
+            ),
+        )
+        .output
+    )
+    assert out.billable_count == 1
+    assert out.decisions[0].charge == 300.0
+    assert {e.source for e in out.decisions[0].evidence} == {
+        "orders.csv",
+        "agreements/CL01.md",
     }
