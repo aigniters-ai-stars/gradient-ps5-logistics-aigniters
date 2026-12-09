@@ -3,8 +3,8 @@ name: build_knowledge_graph
 version: 1.0.0
 description: >
   Builds a domain Knowledge Graph connecting clients, warehouses, contracts,
-  numbered clauses, and service types directly from normalized tables and
-  markdown contract documents.
+  numbered clauses (billable, exclusion, and rate-revision links), and service
+  types directly from normalized tables and markdown contract documents.
 use_when:
   - Constructing an entity and contract-clause Knowledge Graph when no pre-built graph.json exists.
 not_for:
