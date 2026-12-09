@@ -370,6 +370,37 @@ def _fmt_western(amount: float) -> str:
     return f"INR {amount:,.2f}"
 
 
+def _fmt_amount(amount: float, rng: random.Random) -> str:
+    whole = amount == int(amount)
+    fmt_kind = rng.choice(
+        ["inr_dec", "rs_dec", "rs_int", "rupee_dec", "rupee_int", "rupees_word"]
+    )
+    val_dec = f"{amount:,.2f}"
+    val_int = f"{int(round(amount)):,}" if whole else val_dec
+    if fmt_kind == "inr_dec":
+        return f"INR {val_dec}"
+    if fmt_kind == "rs_dec":
+        return f"Rs. {val_dec}"
+    if fmt_kind == "rs_int":
+        return f"Rs. {val_int}"
+    if fmt_kind == "rupee_dec":
+        return f"₹{val_dec}"
+    if fmt_kind == "rupee_int":
+        return f"₹{val_int}"
+    return f"{val_int} rupees"
+
+
+def _format_service_label(svc: str, phrases: dict[str, Any], rng: random.Random) -> str:
+    labels = phrases.get("service_labels", {}).get(svc, [svc])
+    human = rng.choice(labels)
+    style = rng.choice(["paren", "bracket", "code"])
+    if style == "paren":
+        return f"{human} ({svc})"
+    if style == "bracket":
+        return f"{human} [{svc}]"
+    return f"`{svc}`"
+
+
 def _render_contract(
     cid: str,
     cname: str,
@@ -394,10 +425,17 @@ def _render_contract(
         exc_section.append("## Exclusions (included in base fee)")
         exc_section.append("")
         for i, svc in enumerate(included, start=1):
-            exc_section.append(
-                f"§9.{i} Service `{svc}` at warehouses WH01 and WH02 is included in "
-                f"{cname}'s base management fee and is not billed separately."
-            )
+            svc_lbl = _format_service_label(svc, phrases, rng)
+            if rng.random() < 0.5:
+                exc_section.append(
+                    f"§9.{i} Service {svc_lbl} at warehouses WH01 and WH02 is included in "
+                    f"{cname}'s base management fee and is not billed separately."
+                )
+            else:
+                exc_section.append(
+                    f"§9.{i} The Client is not charged for {svc_lbl} at WH01 and WH02: "
+                    "this work is covered by the handling fee."
+                )
             exc_section.append("")
 
     base_clauses = [c for c in clauses if c.replaces_clause is None]
@@ -425,44 +463,118 @@ def _render_contract(
             if c.service_code == "after_hours_receiving":
                 cond.append("applies when arrived_at is outside business_hours")
             cond.append("excludes warehouse_fault")
+            svc_lbl = _format_service_label(c.service_code, phrases, rng)
+            min_txt = (
+                _fmt_amount(c.minimum_charge, rng)
+                if c.minimum_charge > 0
+                else "INR 0.00"
+            )
             body.append(
-                f"| {c.clause_ref} | {c.warehouse_id} | `{c.service_code}` | "
-                f"{SERVICE_UNITS[c.service_code]} | {_fmt_western(c.rate)} | {c.free_allowance} | "
-                f"{_fmt_western(c.minimum_charge)} | {'; '.join(cond)} |"
+                f"| {c.clause_ref} | {c.warehouse_id} | {svc_lbl} | "
+                f"{SERVICE_UNITS[c.service_code]} | {_fmt_amount(c.rate, rng)} | {c.free_allowance} | "
+                f"{min_txt} | {'; '.join(cond)} |"
+            )
+    elif style == "table_natural":
+        body += [
+            "## Charges",
+            "",
+            "| Clause | Service | Warehouse | Rate | Free | Minimum | Conditions |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for c in base_clauses:
+            svc_lbl = _format_service_label(c.service_code, phrases, rng)
+            rate_txt = f"{_fmt_amount(c.rate, rng)} {SERVICE_UNITS[c.service_code]}"
+            if c.free_allowance:
+                if c.service_code == "storage_past_free_days":
+                    free_cell = f"{c.free_allowance} free days"
+                elif c.business_hours:
+                    free_cell = f"{c.free_allowance} free hours, business hours only"
+                else:
+                    free_cell = f"{c.free_allowance} free hours"
+            else:
+                free_cell = "-"
+            min_cell = (
+                _fmt_amount(c.minimum_charge, rng) if c.minimum_charge > 0 else "-"
+            )
+            cond_cell = (
+                "Work made necessary by the warehouse's own staff or equipment is not billed."
+                if rng.random() < 0.6
+                else "Excludes warehouse fault"
+            )
+            body.append(
+                f"| {c.clause_ref} | {svc_lbl} | {c.warehouse_id} | "
+                f"{rate_txt} | {free_cell} | {min_cell} | {cond_cell} |"
             )
     elif style == "list":
         body += ["## Rate Card Clauses", ""]
         for c in base_clauses:
             intro = rng.choice(phrases["clause_intros"][c.service_code])
+            svc_lbl = _format_service_label(c.service_code, phrases, rng)
             extra = []
             if c.free_allowance:
-                extra.append(f"free allowance: {c.free_allowance}")
+                if c.service_code == "storage_past_free_days":
+                    extra.append(
+                        f"free period: {c.free_allowance} days from receipt"
+                        if rng.random() < 0.5
+                        else f"free allowance: {c.free_allowance}"
+                    )
+                else:
+                    extra.append(
+                        f"{c.free_allowance} free hours"
+                        if rng.random() < 0.5
+                        else f"free allowance: {c.free_allowance}"
+                    )
             if c.minimum_charge > 0:
-                extra.append(f"minimum charge: {_fmt_western(c.minimum_charge)}")
+                extra.append(f"minimum charge: {_fmt_amount(c.minimum_charge, rng)}")
             if c.business_hours:
-                extra.append("counted in `business_hours` only")
+                extra.append(
+                    "free time counts in business hours only"
+                    if rng.random() < 0.5
+                    else "counted in `business_hours` only"
+                )
             if c.service_code == "after_hours_receiving":
                 extra.append("triggered when `arrived_at` is outside business hours")
             extra.append("excludes `warehouse_fault`")
             body.append(
-                f"{c.clause_ref} [`{c.service_code}` | {c.warehouse_id}] — "
-                f"{_fmt_western(c.rate)} {SERVICE_UNITS[c.service_code]} ({'; '.join(extra)}). {intro}"
+                f"{c.clause_ref} [{svc_lbl} | {c.warehouse_id}] — "
+                f"{_fmt_amount(c.rate, rng)} {SERVICE_UNITS[c.service_code]} ({'; '.join(extra)}). {intro}"
             )
             body.append("")
     else:  # prose
         body += ["## Commercial Clauses", ""]
         for c in base_clauses:
             intro = rng.choice(phrases["clause_intros"][c.service_code])
-            free_txt = (
-                f" Free allowance: {c.free_allowance}." if c.free_allowance else ""
-            )
-            min_txt = (
-                f" Minimum charge: {_fmt_western(c.minimum_charge)}."
-                if c.minimum_charge > 0
-                else ""
-            )
+            svc_lbl = _format_service_label(c.service_code, phrases, rng)
+            if c.free_allowance:
+                if c.service_code == "storage_past_free_days":
+                    free_txt = (
+                        f" Free period: {c.free_allowance} days from receipt."
+                        if rng.random() < 0.5
+                        else f" {c.free_allowance} free days apply from receipt."
+                    )
+                else:
+                    free_txt = (
+                        f" Free time: {c.free_allowance} hours from arrival."
+                        if rng.random() < 0.5
+                        else f" {c.free_allowance} free hours apply to each visit."
+                    )
+            else:
+                free_txt = ""
+            if c.minimum_charge > 0:
+                min_amt = _fmt_amount(c.minimum_charge, rng)
+                min_txt = (
+                    f" A minimum charge of {min_amt} applies per event."
+                    if rng.random() < 0.5
+                    else f" Minimum charge per event: {min_amt}."
+                )
+            else:
+                min_txt = ""
             biz_txt = (
-                " Free time is counted in business_hours only (open_time to close_time on non-holiday weekdays)."
+                (
+                    " Free time counts in business hours only."
+                    if rng.random() < 0.5
+                    else " Free time is counted in business_hours only (open_time to close_time on non-holiday weekdays)."
+                )
                 if c.business_hours
                 else ""
             )
@@ -472,8 +584,8 @@ def _render_contract(
                 else ""
             )
             body.append(
-                f"{c.clause_ref} covers `{c.service_code}` at warehouse {c.warehouse_id}. "
-                f"{intro} Rate is {_fmt_western(c.rate)} {SERVICE_UNITS[c.service_code]}."
+                f"{c.clause_ref} covers {svc_lbl} at warehouse {c.warehouse_id}. "
+                f"{intro} Rate is {_fmt_amount(c.rate, rng)} {SERVICE_UNITS[c.service_code]}."
                 f"{free_txt}{min_txt}{biz_txt}{ah_txt} Excludes warehouse_fault."
             )
             body.append("")
@@ -481,19 +593,36 @@ def _render_contract(
     # §5: Last section headed `## Rate revisions`
     body += ["", "## Rate revisions", ""]
     for c in rc_clauses:
-        body.append(
-            f"{c.clause_ref} Effective from `{c.effective_from.isoformat()}`, "
-            f"replaces `{c.replaces_clause}` for `{c.service_code}` at `{c.warehouse_id}`: "
-            f"new rate {_fmt_western(c.rate)} {SERVICE_UNITS[c.service_code]}. "
-            "All other terms stay as in the original clause."
-        )
+        rate_str = _fmt_amount(c.rate, rng)
+        unit_txt = SERVICE_UNITS[c.service_code]
+        rev_style = rng.choice(["explicit", "revised", "changes"])
+        if rev_style == "explicit":
+            body.append(
+                f"{c.clause_ref} Effective from `{c.effective_from.isoformat()}`, "
+                f"replaces `{c.replaces_clause}` for `{c.service_code}` at `{c.warehouse_id}`: "
+                f"new rate {rate_str} {unit_txt}. "
+                "All other terms stay as in the original clause."
+            )
+        elif rev_style == "revised":
+            body.append(
+                f"{c.clause_ref} With effect from {c.effective_from.isoformat()}, "
+                f"{c.replaces_clause} is revised to {rate_str} {unit_txt}. "
+                f"All other terms of {c.replaces_clause} stay as they are."
+            )
+        else:
+            body.append(
+                f"{c.clause_ref} From {c.effective_from.isoformat()}, "
+                f"the rate in {c.replaces_clause} changes to {rate_str} {unit_txt}."
+            )
         body.append("")
 
     text = "\n".join([*header, *exc_section, *body]).strip() + "\n"
     for c in clauses:
         assert c.clause_ref in text, f"{cid}: missing {c.clause_ref}"
         assert c.service_code in text, f"{cid}: missing {c.service_code}"
-        assert f"{c.rate:,.2f}" in text, f"{cid}: missing rate {c.rate:,.2f}"
+        assert f"{c.rate:,.2f}" in text or (
+            c.rate == int(c.rate) and f"{int(c.rate):,}" in text
+        ), f"{cid}: missing rate {c.rate}"
         if c.replaces_clause is not None:
             assert c.effective_from.isoformat() in text, f"{cid}: missing date"
             assert c.replaces_clause in text, (
@@ -1246,7 +1375,10 @@ def build(seed: int) -> GeneratedData:
                     "operator_id": f"OP{rng.randint(1, 35):03d}",
                 }
             )
-            fault_text = rng.choice(notes_pool["warehouse_fault_ref"][:2]).format(
+            pallet_faults = [
+                p for p in notes_pool["warehouse_fault_ref"] if "{pallet_id}" in p
+            ]
+            fault_text = rng.choice(pallet_faults).format(
                 pallet_id=pid, client=client_label(cid)
             )
             nid = add_note(ts + timedelta(minutes=20), wid, fault_text)
@@ -1308,7 +1440,10 @@ def build(seed: int) -> GeneratedData:
                     "unload_end": unload_end.isoformat(),
                 }
             )
-            fault_text = rng.choice(notes_pool["warehouse_fault_ref"][2:]).format(
+            trailer_faults = [
+                p for p in notes_pool["warehouse_fault_ref"] if "{trailer_id}" in p
+            ]
+            fault_text = rng.choice(trailer_faults).format(
                 trailer_id=trl, client=client_label(cid)
             )
             nid = add_note(unload_end + timedelta(minutes=10), wid, fault_text)
