@@ -112,6 +112,7 @@ class DecidePriceSettings(BaseModel):
     use_agent: bool = True
     max_agent_cases: int = Field(default=30, ge=0)
     max_steps_per_case: int = Field(default=5, ge=1)
+    skip_clear_faults_in_agent: bool = True
 
 
 class ClauseSearchArgs(BaseModel):
@@ -170,10 +171,21 @@ def _matching_rules(
     ]
     if not hits:
         return []
-    # If a dated rate change supersedes an earlier clause, keep only the superseding clause(s).
-    replaced = {r.replaces_clause for r in hits if r.replaces_clause}
-    active = [r for r in hits if r.clause_ref not in replaced]
-    return active or hits
+    # Keep the latest effective clause within each base-clause family (supports 1 or 2 revisions).
+    by_family: dict[str, list[RuleIn]] = {}
+    for r in hits:
+        by_family.setdefault(r.replaces_clause or r.clause_ref, []).append(r)
+    winners: list[RuleIn] = []
+    for fam_hits in by_family.values():
+        fam_hits.sort(
+            key=lambda r: (
+                r.effective_from,
+                r.replaces_clause is not None,
+                r.clause_ref,
+            )
+        )
+        winners.append(fam_hits[-1])
+    return winners
 
 
 def _compute_charge(qty: float, rule: RuleIn) -> float:
@@ -182,6 +194,21 @@ def _compute_charge(qty: float, rule: RuleIn) -> float:
         Decimal(str(rule.minimum_charge)),
     )
     return float(raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _is_already_billed(
+    c: CandidateIn,
+    all_refs: list[str],
+    already_billed: set[str],
+    billed_pallet_services: set[tuple[str, str]] | None,
+) -> bool:
+    if any(ref in already_billed for ref in all_refs):
+        return True
+    return bool(
+        c.pallet_id
+        and billed_pallet_services is not None
+        and (c.pallet_id, c.service_code) in billed_pallet_services
+    )
 
 
 class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
@@ -195,25 +222,28 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
     ) -> BlockResult[DecidePriceOutput]:
         settings = DecidePriceSettings.model_validate(ctx.settings)
 
-        # 1. Existing billed source_refs from DuckDB (+ pallets named in billed repeating notes)
+        # 1. Existing billed source_refs from DuckDB (+ (pallet_id, service_code) from billed notes)
         billed_rows = ctx.store.query(
-            "SELECT DISTINCT source_ref FROM clean.invoice_lines"
+            "SELECT DISTINCT source_ref, service_code FROM clean.invoice_lines"
         )
         already_billed = {str(r["source_ref"]) for r in billed_rows}
-        billed_pallets: set[str] = set()
-        billed_note_ids = [
-            ref.split(":", 1)[1] for ref in already_billed if ref.startswith("note:")
-        ]
-        if billed_note_ids:
+        billed_service_by_note = {
+            str(r["source_ref"]).split(":", 1)[1]: str(r["service_code"])
+            for r in billed_rows
+            if str(r["source_ref"]).startswith("note:")
+        }
+        billed_pallet_services: set[tuple[str, str]] = set()
+        if billed_service_by_note:
             note_rows = ctx.store.query(
                 "SELECT note_id, text FROM clean.supervisor_notes"
             )
-            billed_note_set = set(billed_note_ids)
             pal_re = re.compile(r"\b(?:PAL|P)[A-Z0-9_]*\d+\b")
             for nr in note_rows:
-                if str(nr["note_id"]) in billed_note_set:
+                nid = str(nr["note_id"])
+                if nid in billed_service_by_note:
+                    svc = billed_service_by_note[nid]
                     for pm in pal_re.findall(str(nr["text"])):
-                        billed_pallets.add(pm)
+                        billed_pallet_services.add((pm, svc))
 
         # 2. Index warehouse fault notices by pallet_id and trailer_id
         fault_by_pallet: dict[str, list[FaultNoticeIn]] = {}
@@ -262,22 +292,40 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
             )
             faults = [
                 *(
-                    fault_by_pallet.get(primary.pallet_id, [])
+                    [
+                        fn
+                        for fn in fault_by_pallet.get(primary.pallet_id, [])
+                        if not fn.warehouse_id
+                        or fn.warehouse_id == primary.warehouse_id
+                    ]
                     if primary.pallet_id
                     else []
                 ),
                 *(
-                    fault_by_trailer.get(primary.trailer_id, [])
+                    [
+                        fn
+                        for fn in fault_by_trailer.get(primary.trailer_id, [])
+                        if not fn.warehouse_id
+                        or fn.warehouse_id == primary.warehouse_id
+                    ]
                     if primary.trailer_id
                     else []
                 ),
             ]
-            needs_judgement = bool(
-                faults
-                or primary.fault_indicated
-                or primary.injection_detected
-                or len(matching) > 1
+            is_billed = _is_already_billed(
+                primary, all_refs, already_billed, billed_pallet_services
             )
+            if is_billed or not matching:
+                needs_judgement = False
+            elif settings.skip_clear_faults_in_agent:
+                needs_judgement = bool(primary.injection_detected or len(matching) > 1)
+            else:
+                needs_judgement = bool(
+                    faults
+                    or primary.fault_indicated
+                    or primary.injection_detected
+                    or len(matching) > 1
+                )
 
             decided: PricedDecision | None = None
             if needs_judgement and agent is not None:
@@ -291,6 +339,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                         matching,
                         faults,
                         already_billed,
+                        billed_pallet_services,
                         ctx,
                     )
                     if decided is None:
@@ -306,7 +355,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                     matching,
                     faults,
                     already_billed,
-                    billed_pallets,
+                    billed_pallet_services,
                 )
 
             decisions.append(decided)
@@ -339,7 +388,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         candidates: list[CandidateIn],
     ) -> list[tuple[CandidateIn, list[str], list[Evidence]]]:
         """Pair task rows with supervisor notes describing the same pallet work."""
-        by_task_key: dict[tuple[str, str, str], int] = {}
+        by_task_key: dict[tuple[str, str, str, str, str], int] = {}
         groups: list[tuple[CandidateIn, list[str], list[Evidence]]] = []
 
         # Put non-note tasks first so task:<id> becomes the primary ref when paired.
@@ -348,10 +397,23 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         )
         for c in ordered:
             if c.source_type == "task" and c.pallet_id:
-                by_task_key[(c.client_id, c.pallet_id, c.service_code)] = len(groups)
+                key = (
+                    c.client_id,
+                    c.warehouse_id,
+                    c.pallet_id,
+                    c.service_code,
+                    c.event_date,
+                )
+                by_task_key[key] = len(groups)
                 groups.append((c, [], []))
             elif c.source_type == "note" and c.pallet_id:
-                key = (c.client_id, c.pallet_id, c.service_code)
+                key = (
+                    c.client_id,
+                    c.warehouse_id,
+                    c.pallet_id,
+                    c.service_code,
+                    c.event_date,
+                )
                 if key in by_task_key:
                     idx = by_task_key[key]
                     primary, refs, evs = groups[idx]
@@ -387,7 +449,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         matching: list[RuleIn],
         faults: list[FaultNoticeIn],
         already_billed: set[str],
-        billed_pallets: set[str] | None = None,
+        billed_pallet_services: set[tuple[str, str]] | None = None,
     ) -> PricedDecision:
         ev = [
             Evidence(
@@ -398,10 +460,8 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
             *extra_ev,
         ]
 
-        is_billed = any(ref in already_billed for ref in all_refs) or (
-            bool(c.pallet_id)
-            and billed_pallets is not None
-            and c.pallet_id in billed_pallets
+        is_billed = _is_already_billed(
+            c, all_refs, already_billed, billed_pallet_services
         )
         if is_billed:
             return PricedDecision(
@@ -577,6 +637,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         matching: list[RuleIn],
         faults: list[FaultNoticeIn],
         already_billed: set[str],
+        billed_pallet_services: set[tuple[str, str]],
         ctx: BlockContext,
     ) -> PricedDecision | None:
         task_prompt = (
@@ -593,10 +654,19 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
             ctx.note(f"agent fallback for {c.event_ref} ({run.stop_reason})")
             return None
 
-        # Hard safety verification: never allow agent to bypass already_billed or invent rates.
-        if any(ref in already_billed for ref in all_refs):
+        # Hard safety verification: never allow agent to bypass already_billed,
+        # flip a confirmed warehouse fault, or invent contract rates.
+        if _is_already_billed(c, all_refs, already_billed, billed_pallet_services) or (
+            run.answer.billable and (c.fault_indicated or bool(faults))
+        ):
             return self._adjudicate_with_rules(
-                c, all_refs, extra_ev, matching, faults, already_billed
+                c,
+                all_refs,
+                extra_ev,
+                matching,
+                faults,
+                already_billed,
+                billed_pallet_services,
             )
 
         ev = [
@@ -645,7 +715,13 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         )
         if chosen is None:
             return self._adjudicate_with_rules(
-                c, all_refs, extra_ev, matching, faults, already_billed
+                c,
+                all_refs,
+                extra_ev,
+                matching,
+                faults,
+                already_billed,
+                billed_pallet_services,
             )
         qty = c.qty if c.qty > 0 else run.answer.qty
         charge = _compute_charge(qty, chosen)
