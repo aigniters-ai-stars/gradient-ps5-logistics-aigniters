@@ -51,6 +51,14 @@ settings:
     default: 5
   skip_clear_faults_in_agent:
     default: true
+  contracts_folder:
+    default: contracts
+  source_files:
+    default:
+      task: task_log.csv
+      dock: dock_events.csv
+      storage: storage.csv
+      note: supervisor_notes.csv
 use_case_types:
   - process_automation
   - decision_intelligence

@@ -529,3 +529,57 @@ def test_agent_cases_cap_records_fallbacks() -> None:
     assert by_ref["note:N_INJ1"].decided_by == "agent"
     assert by_ref["note:N_INJ2"].decided_by == "rules"
     assert by_ref["note:N_INJ2"].charge == 1200.0
+
+
+def test_runs_without_clean_tables_and_respects_custom_source_settings() -> None:
+    store = Store(dry_run=True)  # no clean.* tables loaded at all
+    out = (
+        DecideAndPrice()
+        .run(
+            DecidePriceInput(
+                candidates=[
+                    CandidateIn(
+                        event_ref="order:ORD_42",
+                        source_type="order",
+                        source_id="ORD_42",
+                        client_id="CL01",
+                        warehouse_id="HUB_EAST",
+                        service_code="relabel",
+                        qty=2.0,
+                        event_date="2026-10-20",
+                        pallet_id="BAG_42",
+                    )
+                ],
+                rules=[
+                    RuleIn(
+                        client_id="CL01",
+                        clause_ref="§1.1",
+                        warehouse_id="HUB_EAST",
+                        service_code="relabel",
+                        unit="per unit",
+                        rate=150.0,
+                        free_allowance=0,
+                        minimum_charge=0.0,
+                        business_hours=False,
+                        effective_from="2026-09-01",
+                    )
+                ],
+                fault_notices=[],
+            ),
+            make_context(
+                store=store,
+                model=None,
+                settings={
+                    "contracts_folder": "agreements",
+                    "source_files": {"order": "orders.csv", "note": "comments.csv"},
+                },
+            ),
+        )
+        .output
+    )
+    assert out.billable_count == 1
+    assert out.decisions[0].charge == 300.0
+    assert {e.source for e in out.decisions[0].evidence} == {
+        "orders.csv",
+        "agreements/CL01.md",
+    }
