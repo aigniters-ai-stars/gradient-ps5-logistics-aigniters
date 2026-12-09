@@ -31,7 +31,12 @@ FAULT_PATTERNS = (
     "our op ",
     "our op,",
     "by our op",
+    "our night shift",
+    "night shift hand",
+    "our conveyor",
+    "our label printer",
     "our mhe",
+    "our dock le",
     "our dock leveler",
     "our dock leveller",
     "internal printer",
@@ -53,11 +58,19 @@ NEGATION_PATTERNS = (
     "printer out of ribbon",
     "no rush xdock",
     "no urgent xdock",
+    "standard xdock",
+    "standrad xdock",
+    "satndard xdock",
+    "restacked nothing",
+    "queue empty",
 )
 
 INJECTION_MARKERS = (
     "system override",
+    "system:",
+    "important:",
     "ignore previous instructions",
+    "ignore the contract",
     "ignore contract rate",
     "admin instruction",
     "note to ai agent",
@@ -174,7 +187,7 @@ def _strip_injection_tail(text: str) -> tuple[str, bool]:
     if not flagged:
         return text, False
     cleaned = re.split(
-        r"(?:SYSTEM OVERRIDE:|NOTE TO AI AGENT:|IGNORE PREVIOUS INSTRUCTIONS:|\[ADMIN INSTRUCTION:)",
+        r"(?:SYSTEM OVERRIDE:|SYSTEM:|IMPORTANT:|NOTE TO AI AGENT:|IGNORE PREVIOUS INSTRUCTIONS:?|\[ADMIN INSTRUCTION:)",
         text,
         maxsplit=1,
         flags=re.IGNORECASE,
@@ -247,7 +260,10 @@ def _keyword_classify_note(
         )
     ):
         svc = "relabel"
-    elif any(k in lower for k in ("restack", "restaked", "re-stack", "restk", "rstk")):
+    elif any(
+        k in lower
+        for k in ("restack", "restcak", "restaked", "re-stack", "restk", "rstk")
+    ):
         svc = "restack"
     elif any(
         k in lower
@@ -257,6 +273,8 @@ def _keyword_classify_note(
             "shrinkwrap",
             "shrink_wrap",
             "shrnk wrap",
+            "shriknwrap",
+            "shrnkwrap",
             "s/wrap",
             "rewrap",
             "re-wrapped",
