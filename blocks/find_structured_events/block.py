@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 from collections import defaultdict
 from typing import Any, Literal
 
@@ -17,12 +18,10 @@ TASK_TO_SERVICE: dict[str, str] = {
     "SHRINK_WRAP": "shrink_wrap",
     "XDOCK_RUSH": "rush_crossdock",
 }
-SERVICE_CODES = frozenset(
+RULE_SERVICE_CODES = frozenset(
     {
-        *TASK_TO_SERVICE.values(),
         "storage_past_free_days",
         "dock_time_past_free_time",
-        "after_hours_receiving",
     }
 )
 TABLE_COLUMNS = {
@@ -195,23 +194,40 @@ def _read_table(
 def _validated_rules(rules: list[RuleIn]) -> dict[tuple[str, str, str], list[RuleIn]]:
     grouped: dict[tuple[str, str, str], list[RuleIn]] = defaultdict(list)
     by_clause: dict[tuple[str, str], RuleIn] = {}
-    for rule in rules:
-        for field in (
-            "client_id",
-            "clause_ref",
-            "warehouse_id",
-            "service_code",
-            "unit",
-        ):
+    normalized_rules = [
+        rule.model_copy(
+            update={
+                "replaces_clause": (
+                    rule.replaces_clause.strip() or None
+                    if rule.replaces_clause is not None
+                    else None
+                )
+            }
+        )
+        for rule in rules
+    ]
+    for rule in normalized_rules:
+        if rule.service_code not in RULE_SERVICE_CODES:
+            continue
+        for field in ("client_id", "clause_ref", "warehouse_id", "service_code"):
             if not getattr(rule, field).strip():
                 raise ValueError(f"rule {rule.clause_ref!r}: {field} must not be empty")
-        if rule.service_code not in SERVICE_CODES:
+        if not re.fullmatch(r"CL\d{2}", rule.client_id):
+            raise ValueError(f"rule {rule.clause_ref!r}: invalid client_id")
+        if not re.fullmatch(r"(?:WH\d{2}|ALL)", rule.warehouse_id):
+            raise ValueError(f"rule {rule.clause_ref!r}: invalid warehouse_id")
+        if not re.fullmatch(r"§\d+\.\d+", rule.clause_ref):
+            raise ValueError(f"rule {rule.clause_ref!r}: invalid clause_ref")
+        if rule.replaces_clause and not re.fullmatch(
+            r"§\d+\.\d+", rule.replaces_clause
+        ):
             raise ValueError(
-                f"rule {rule.clause_ref!r}: unsupported service_code {rule.service_code!r}"
+                f"revision {rule.clause_ref!r}: invalid replaces_clause "
+                f"{rule.replaces_clause!r}"
             )
         try:
             effective = dt.date.fromisoformat(rule.effective_from)
-        except ValueError as exc:
+        except (TypeError, ValueError) as exc:
             raise ValueError(
                 f"rule {rule.clause_ref!r}: invalid effective_from {rule.effective_from!r}"
             ) from exc
@@ -219,17 +235,27 @@ def _validated_rules(rules: list[RuleIn]) -> dict[tuple[str, str, str], list[Rul
             raise ValueError(
                 f"rule {rule.clause_ref!r}: effective_from must be YYYY-MM-DD"
             )
-        if not math.isfinite(rule.rate) or rule.rate <= 0:
+        if (
+            isinstance(rule.free_allowance, bool)
+            or not isinstance(rule.free_allowance, int)
+            or rule.free_allowance < 0
+        ):
             raise ValueError(
-                f"rule {rule.clause_ref!r}: rate must be finite and positive"
+                f"rule {rule.clause_ref!r}: free_allowance must be a non-negative integer"
             )
-        if rule.free_allowance < 0:
+        allowance_range = (
+            (7, 30) if rule.service_code == "storage_past_free_days" else (2, 4)
+        )
+        if not allowance_range[0] <= rule.free_allowance <= allowance_range[1]:
             raise ValueError(
-                f"rule {rule.clause_ref!r}: free_allowance must not be negative"
+                f"rule {rule.clause_ref!r}: free_allowance for {rule.service_code} "
+                f"must be between {allowance_range[0]} and {allowance_range[1]}"
             )
-        if not math.isfinite(rule.minimum_charge) or rule.minimum_charge < 0:
+        if rule.service_code == "dock_time_past_free_time" and not isinstance(
+            rule.business_hours, bool
+        ):
             raise ValueError(
-                f"rule {rule.clause_ref!r}: minimum_charge must be finite and non-negative"
+                f"rule {rule.clause_ref!r}: business_hours must be a boolean"
             )
         key = (rule.client_id, rule.clause_ref)
         if key in by_clause:
@@ -240,8 +266,8 @@ def _validated_rules(rules: list[RuleIn]) -> dict[tuple[str, str, str], list[Rul
         grouped[(rule.client_id, rule.warehouse_id, rule.service_code)].append(rule)
 
     revisions: dict[tuple[str, str], list[RuleIn]] = defaultdict(list)
-    for rule in rules:
-        if not rule.replaces_clause:
+    for rule in normalized_rules:
+        if rule.service_code not in RULE_SERVICE_CODES or not rule.replaces_clause:
             continue
         if rule.replaces_clause == rule.clause_ref:
             raise ValueError(f"revision {rule.clause_ref!r} cannot replace itself")
@@ -269,16 +295,13 @@ def _validated_rules(rules: list[RuleIn]) -> dict[tuple[str, str, str], list[Rul
                 f"revision {rule.clause_ref!r} must take effect after original "
                 f"{original.clause_ref!r}"
             )
-        if rule.unit != original.unit:
-            field = "unit"
-        elif rule.free_allowance != original.free_allowance:
+        if rule.free_allowance != original.free_allowance:
             field = "free_allowance"
-        elif rule.minimum_charge != original.minimum_charge:
-            field = "minimum_charge"
-        elif rule.business_hours != original.business_hours:
+        elif (
+            rule.service_code == "dock_time_past_free_time"
+            and rule.business_hours != original.business_hours
+        ):
             field = "business_hours"
-        elif sorted(rule.exclusions) != sorted(original.exclusions):
-            field = "exclusions"
         else:
             field = ""
         if field:
@@ -302,13 +325,13 @@ def _validated_rules(rules: list[RuleIn]) -> dict[tuple[str, str, str], list[Rul
     return grouped
 
 
-def _active_rule(
+def _active_rules(
     rules_by_scope: dict[tuple[str, str, str], list[RuleIn]],
     cid: str,
     wid: str,
     svc: str,
     event_date: dt.date,
-) -> RuleIn | None:
+) -> list[RuleIn]:
     for warehouse in (wid, "ALL") if wid != "ALL" else ("ALL",):
         scope = rules_by_scope.get((cid, warehouse, svc), [])
         bases = [
@@ -319,24 +342,20 @@ def _active_rule(
         ]
         if not bases:
             continue
-        if len(bases) != 1:
-            refs = sorted(rule.clause_ref for rule in bases)
-            raise ValueError(
-                f"ambiguous rules for client={cid}, warehouse={wid}, "
-                f"service={svc}, date={event_date}: {refs}"
-            )
-        original = bases[0]
-        applicable = [
-            original,
-            *(
-                rule
-                for rule in scope
-                if rule.replaces_clause == original.clause_ref
-                and dt.date.fromisoformat(rule.effective_from) <= event_date
-            ),
-        ]
-        return max(applicable, key=lambda rule: rule.effective_from)
-    return None
+        active: list[RuleIn] = []
+        for original in bases:
+            applicable = [
+                original,
+                *(
+                    rule
+                    for rule in scope
+                    if rule.replaces_clause == original.clause_ref
+                    and dt.date.fromisoformat(rule.effective_from) <= event_date
+                ),
+            ]
+            active.append(max(applicable, key=lambda rule: rule.effective_from))
+        return sorted(active, key=lambda rule: (rule.clause_ref, rule.effective_from))
+    return []
 
 
 class FindStructuredEvents(
@@ -362,6 +381,35 @@ class FindStructuredEvents(
                 )
             seen_refs.add(candidate.event_ref)
             candidates.append(candidate)
+
+        def select_rule(
+            active_rules: list[RuleIn],
+            cid: str,
+            wid: str,
+            svc: str,
+            event_date: dt.date,
+            candidate_flags: list[bool],
+        ) -> RuleIn | None:
+            if not active_rules:
+                return None
+            candidate_rules = [
+                rule
+                for rule, makes_candidate in zip(
+                    active_rules, candidate_flags, strict=True
+                )
+                if makes_candidate
+            ]
+            selected = (candidate_rules or active_rules)[0]
+            if len(active_rules) > 1:
+                clause_refs = ", ".join(rule.clause_ref for rule in active_rules)
+                ctx.note(
+                    "WARNING: multiple active base clauses matched "
+                    f"client={cid}, warehouse={wid}, service={svc}, "
+                    f"date={event_date}; clauses=[{clause_refs}]; "
+                    f"selected={selected.clause_ref} by ascending clause_ref "
+                    "among candidate-producing clauses, or first clause if none qualify"
+                )
+            return selected
 
         tasks = _read_table(ctx, "clean.task_log", TABLE_COLUMNS["clean.task_log"])
         for task in tasks:
@@ -470,7 +518,21 @@ class FindStructuredEvents(
                 )
                 continue
 
-            rule = _active_rule(rules, cid, wid, "dock_time_past_free_time", arr_date)
+            active_rules = _active_rules(
+                rules, cid, wid, "dock_time_past_free_time", arr_date
+            )
+            rule = select_rule(
+                active_rules,
+                cid,
+                wid,
+                "dock_time_past_free_time",
+                arr_date,
+                [
+                    (business if candidate.business_hours else total)
+                    > candidate.free_allowance * 60.0
+                    for candidate in active_rules
+                ],
+            )
             free_hours = (
                 rule.free_allowance if rule else settings.default_free_dock_hours
             )
@@ -536,7 +598,17 @@ class FindStructuredEvents(
                     "storage_days",
                     "does not match received_at/shipped_at",
                 )
-            rule = _active_rule(rules, cid, wid, "storage_past_free_days", received)
+            active_rules = _active_rules(
+                rules, cid, wid, "storage_past_free_days", received
+            )
+            rule = select_rule(
+                active_rules,
+                cid,
+                wid,
+                "storage_past_free_days",
+                received,
+                [days > candidate.free_allowance for candidate in active_rules],
+            )
             free_days = (
                 rule.free_allowance if rule else settings.default_free_storage_days
             )

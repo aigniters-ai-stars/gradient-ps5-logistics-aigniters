@@ -13,7 +13,7 @@ from .block import (
     FindStructuredEventsInput,
     FindStructuredEventsOutput,
     RuleIn,
-    _active_rule,
+    _active_rules,
     _validated_rules,
 )
 
@@ -155,7 +155,7 @@ def _rule(
     *,
     client_id: str = "CL01",
     warehouse_id: str = "WH01",
-    free_allowance: int = 0,
+    free_allowance: int | None = None,
     business_hours: bool = False,
     effective_from: str = "1900-01-01",
     replaces_clause: str | None = None,
@@ -163,6 +163,11 @@ def _rule(
     minimum_charge: float = 0.0,
     exclusions: list[str] | None = None,
 ) -> RuleIn:
+    if free_allowance is None:
+        free_allowance = {
+            "storage_past_free_days": 14,
+            "dock_time_past_free_time": 2,
+        }.get(service_code, 0)
     units = {
         "relabel": "per pallet",
         "restack": "per pallet",
@@ -416,18 +421,45 @@ def test_revision_selection_uses_latest_revision_effective_at_event_start() -> N
     )
     grouped = _validated_rules([original, first_revision, second_revision])
 
-    before = _active_rule(
+    before = _active_rules(
         grouped, "CL01", "WH01", "storage_past_free_days", date(2026, 10, 14)
     )
-    at_first = _active_rule(
+    at_first = _active_rules(
         grouped, "CL01", "WH01", "storage_past_free_days", date(2026, 10, 15)
     )
-    at_second = _active_rule(
+    at_second = _active_rules(
         grouped, "CL01", "WH01", "storage_past_free_days", date(2026, 11, 1)
     )
-    assert before is not None and before.clause_ref == "§2.1"
-    assert at_first is not None and at_first.clause_ref == "§8.1"
-    assert at_second is not None and at_second.clause_ref == "§8.2"
+    assert [rule.clause_ref for rule in before] == ["§2.1"]
+    assert [rule.clause_ref for rule in at_first] == ["§8.1"]
+    assert [rule.clause_ref for rule in at_second] == ["§8.2"]
+
+
+def test_whitespace_padded_revision_reference_resolves_to_original_clause() -> None:
+    original = _rule(
+        "§3.2",
+        "storage_past_free_days",
+        free_allowance=14,
+        effective_from="2026-07-01",
+    )
+    revision = _rule(
+        "§8.1",
+        "storage_past_free_days",
+        free_allowance=14,
+        effective_from="2026-10-15",
+        replaces_clause=" §3.2 ",
+        rate=20.0,
+    )
+
+    grouped = _validated_rules([original, revision])
+    scoped = grouped[("CL01", "WH01", "storage_past_free_days")]
+    active = _active_rules(
+        grouped, "CL01", "WH01", "storage_past_free_days", date(2026, 10, 15)
+    )
+
+    assert [rule.clause_ref for rule in scoped] == ["§3.2", "§8.1"]
+    assert scoped[1].replaces_clause == "§3.2"
+    assert [rule.clause_ref for rule in active] == ["§8.1"]
 
 
 def test_exact_warehouse_rule_takes_precedence_over_all_rule() -> None:
@@ -572,6 +604,133 @@ def test_orphan_revision_is_rejected_instead_of_using_its_allowance() -> None:
         _run(_context(storage=[_storage("P0000001")]), [orphan])
 
 
+def test_malformed_nonempty_revision_reference_is_not_treated_as_a_base() -> None:
+    malformed = _rule(
+        "§8.1",
+        "storage_past_free_days",
+        free_allowance=14,
+        effective_from="2026-10-15",
+        replaces_clause="not-a-clause",
+    )
+
+    with pytest.raises(ValueError, match="invalid replaces_clause"):
+        _run(_context(), [malformed])
+
+
+def test_relevant_rule_rejects_invalid_allowance_and_business_hours_values() -> None:
+    invalid_allowance = _rule("§2.1", "storage_past_free_days").model_copy(
+        update={"free_allowance": -1}
+    )
+    invalid_business_hours = _rule("§6.1", "dock_time_past_free_time").model_copy(
+        update={"business_hours": "invalid"}
+    )
+
+    with pytest.raises(ValueError, match="free_allowance"):
+        _validated_rules([invalid_allowance])
+    with pytest.raises(ValueError, match="business_hours"):
+        _validated_rules([invalid_business_hours])
+
+
+@pytest.mark.parametrize(
+    ("service_code", "free_allowance"),
+    [
+        ("storage_past_free_days", 6),
+        ("storage_past_free_days", 31),
+        ("dock_time_past_free_time", 1),
+        ("dock_time_past_free_time", 5),
+    ],
+)
+def test_relevant_rule_rejects_allowance_outside_schema_range(
+    service_code: str, free_allowance: int
+) -> None:
+    rule = _rule("§2.1", service_code, free_allowance=free_allowance)
+
+    with pytest.raises(ValueError, match="free_allowance"):
+        _validated_rules([rule])
+
+
+def test_storage_rule_does_not_validate_unused_business_hours_field() -> None:
+    storage_rule = _rule("§2.1", "storage_past_free_days").model_copy(
+        update={"business_hours": "unused by storage detection"}
+    )
+
+    assert _validated_rules([storage_rule])
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("client_id", "bad-client"),
+        ("warehouse_id", "bad-warehouse"),
+        ("clause_ref", "bad-clause"),
+    ],
+)
+def test_relevant_rule_rejects_invalid_identity_references(
+    field: str, value: str
+) -> None:
+    rule = _rule("§2.1", "storage_past_free_days").model_copy(update={field: value})
+
+    with pytest.raises(ValueError, match=field):
+        _validated_rules([rule])
+
+
+def test_revision_cannot_reference_itself_or_another_revision() -> None:
+    self_reference = _rule(
+        "§2.1",
+        "storage_past_free_days",
+        effective_from="2026-10-15",
+        replaces_clause="§2.1",
+    )
+    base = _rule("§3.1", "storage_past_free_days")
+    revision = _rule(
+        "§3.2",
+        "storage_past_free_days",
+        effective_from="2026-10-15",
+        replaces_clause="§3.1",
+    )
+    revision_of_revision = _rule(
+        "§3.3",
+        "storage_past_free_days",
+        effective_from="2026-11-01",
+        replaces_clause="§3.2",
+    )
+
+    with pytest.raises(ValueError, match="cannot replace itself"):
+        _validated_rules([self_reference])
+    with pytest.raises(ValueError, match="not revision"):
+        _validated_rules([base, revision, revision_of_revision])
+
+
+def test_revision_chain_rejects_duplicate_dates_and_more_than_two_revisions() -> None:
+    base = _rule("§2.1", "storage_past_free_days")
+    revision_one = _rule(
+        "§8.1",
+        "storage_past_free_days",
+        effective_from="2026-10-15",
+        replaces_clause="§2.1",
+    )
+    revision_two_same_date = _rule(
+        "§8.2",
+        "storage_past_free_days",
+        effective_from="2026-10-15",
+        replaces_clause="§2.1",
+    )
+    revision_two = revision_two_same_date.model_copy(
+        update={"effective_from": "2026-11-01"}
+    )
+    revision_three = _rule(
+        "§8.3",
+        "storage_past_free_days",
+        effective_from="2026-12-01",
+        replaces_clause="§2.1",
+    )
+
+    with pytest.raises(ValueError, match="duplicate effective dates"):
+        _validated_rules([base, revision_one, revision_two_same_date])
+    with pytest.raises(ValueError, match="more than two revisions"):
+        _validated_rules([base, revision_one, revision_two, revision_three])
+
+
 def test_revision_with_contradictory_non_rate_terms_is_rejected() -> None:
     base = _rule("§2.1", "storage_past_free_days", free_allowance=14)
     revision = _rule(
@@ -589,9 +748,7 @@ def test_revision_with_contradictory_non_rate_terms_is_rejected() -> None:
     ("changes", "field"),
     [
         ({"free_allowance": 3}, "free_allowance"),
-        ({"minimum_charge": 100.0}, "minimum_charge"),
         ({"business_hours": True}, "business_hours"),
-        ({"exclusions": ["different"]}, "exclusions"),
     ],
 )
 def test_revision_rejects_each_changed_non_rate_term(
@@ -611,6 +768,188 @@ def test_revision_rejects_each_changed_non_rate_term(
         _run(_context(), [base, revision])
 
 
+def test_relevant_revision_ignores_unused_unit_minimum_and_exclusions() -> None:
+    base = _rule("§6.1", "dock_time_past_free_time", free_allowance=2)
+    revision = _rule(
+        "§8.1",
+        "dock_time_past_free_time",
+        free_allowance=2,
+        effective_from="2026-10-15",
+        replaces_clause="§6.1",
+        minimum_charge=100.0,
+        exclusions=["different"],
+    )
+    revision.unit = "different unit"
+
+    assert _validated_rules([base, revision])
+
+
+@pytest.mark.parametrize(
+    "service_code",
+    [
+        "relabel",
+        "restack",
+        "shrink_wrap",
+        "rush_crossdock",
+        "after_hours_receiving",
+    ],
+)
+def test_unrelated_service_revision_fields_do_not_block_candidate_detection(
+    service_code: str,
+) -> None:
+    base = _rule("§1.1", service_code)
+    revision = _rule(
+        "§8.1",
+        service_code,
+        effective_from="2026-10-15",
+        replaces_clause="§1.1",
+        rate=12.0,
+        minimum_charge=100.0,
+        exclusions=["different"],
+    )
+    revision.unit = "different unit"
+
+    grouped = _validated_rules([base, revision])
+
+    assert grouped == {}
+
+
+@pytest.mark.parametrize("blank", [None, "", "   "])
+def test_blank_revision_reference_is_normalized_to_base(blank: str | None) -> None:
+    base = _rule(
+        "§2.1", "storage_past_free_days", free_allowance=14, replaces_clause=blank
+    )
+    grouped = _validated_rules([base])
+
+    active = _active_rules(
+        grouped, "CL01", "WH01", "storage_past_free_days", date(2026, 10, 1)
+    )
+    assert len(active) == 1
+    assert active[0].replaces_clause is None
+
+
+def test_multiple_storage_bases_select_lowest_clause_reference_and_warn() -> None:
+    rules = [
+        _rule("§2.2", "storage_past_free_days", free_allowance=14),
+        _rule("§2.1", "storage_past_free_days", free_allowance=16),
+    ]
+    ctx = _context(storage=[_storage("P0000001", storage_days=19)])
+
+    out = _run(ctx, rules)
+
+    assert len(out.candidates) == out.storage_count == 1
+    assert out.candidates[0].qty == 3.0
+    assert any(
+        "WARNING" in note
+        and "service=storage_past_free_days" in note
+        and "warehouse=WH01" in note
+        and "selected=§2.1" in note
+        for note in ctx.notes
+    )
+
+
+def test_multiple_storage_bases_do_not_hide_candidate_behind_higher_allowance() -> None:
+    rules = [
+        _rule("§2.1", "storage_past_free_days", free_allowance=20),
+        _rule("§2.2", "storage_past_free_days", free_allowance=7),
+    ]
+    ctx = _context(storage=[_storage("P0000001", storage_days=10)])
+
+    out = _run(ctx, rules)
+
+    assert len(out.candidates) == out.storage_count == 1
+    assert out.candidates[0].qty == 3.0
+    assert any("selected=§2.2" in note for note in ctx.notes)
+
+
+def test_multiple_dock_bases_consider_each_business_hours_condition() -> None:
+    rules = [
+        _rule(
+            "§6.1",
+            "dock_time_past_free_time",
+            free_allowance=2,
+            business_hours=True,
+        ),
+        _rule(
+            "§6.2",
+            "dock_time_past_free_time",
+            free_allowance=2,
+            business_hours=False,
+        ),
+    ]
+    ctx = _context(
+        docks=[
+            _dock(
+                "DE000001",
+                unload_end="2026-10-05T13:00:00+05:30",
+                total=240,
+                business=180,
+            )
+        ]
+    )
+
+    out = _run(ctx, rules)
+
+    assert len(out.candidates) == out.dock_count == 1
+    assert out.candidates[0].qty == 1.0
+    assert any("selected=§6.1" in note for note in ctx.notes)
+
+
+def test_multiple_base_clause_results_are_independent_of_input_order() -> None:
+    rules = [
+        _rule("§2.2", "storage_past_free_days", free_allowance=16),
+        _rule("§2.1", "storage_past_free_days", free_allowance=14),
+    ]
+    row = _storage("P0000001", storage_days=19)
+
+    first = _run(_context(storage=[row]), rules)
+    second = _run(_context(storage=[row]), list(reversed(rules)))
+
+    assert [candidate.model_dump() for candidate in first.candidates] == [
+        candidate.model_dump() for candidate in second.candidates
+    ]
+
+
+def test_single_base_clause_emits_candidate_without_ambiguity_warning() -> None:
+    ctx = _context(storage=[_storage("P0000001", storage_days=20)])
+    rule = _rule("§2.1", "storage_past_free_days", free_allowance=14)
+
+    out = _run(ctx, [rule])
+
+    assert len(out.candidates) == 1
+    assert out.candidates[0].qty == 6.0
+    assert not any("multiple active base clauses" in note for note in ctx.notes)
+
+
+def test_rate_revisions_do_not_trigger_multiple_base_warning() -> None:
+    ctx = _context(
+        storage=[_storage("P0000001", received_at="2026-11-02", storage_days=20)]
+    )
+    base = _rule(
+        "§2.1", "storage_past_free_days", free_allowance=14, effective_from="2026-07-01"
+    )
+    revision_one = _rule(
+        "§8.1",
+        "storage_past_free_days",
+        free_allowance=14,
+        effective_from="2026-10-15",
+        replaces_clause="§2.1",
+    )
+    revision_two = _rule(
+        "§8.2",
+        "storage_past_free_days",
+        free_allowance=14,
+        effective_from="2026-11-01",
+        replaces_clause="§2.1",
+    )
+
+    out = _run(ctx, [base, revision_one, revision_two])
+
+    assert len(out.candidates) == out.storage_count == 1
+    assert out.candidates[0].qty == 6.0
+    assert not any("multiple active base clauses" in note for note in ctx.notes)
+
+
 @pytest.mark.parametrize(
     ("warehouse_id", "service_code"),
     [("WH02", "storage_past_free_days"), ("WH01", "dock_time_past_free_time")],
@@ -623,21 +962,12 @@ def test_revision_must_match_original_service_and_warehouse(
         "§8.1",
         service_code,
         warehouse_id=warehouse_id,
-        free_allowance=14,
+        free_allowance=(2 if service_code == "dock_time_past_free_time" else 14),
         effective_from="2026-10-15",
         replaces_clause="§2.1",
     )
     with pytest.raises(ValueError, match="service and warehouse"):
         _run(_context(), [base, revision])
-
-
-def test_ambiguous_base_rules_fail_instead_of_picking_arbitrarily() -> None:
-    rules = [
-        _rule("§2.1", "storage_past_free_days", free_allowance=14),
-        _rule("§2.2", "storage_past_free_days", free_allowance=14),
-    ]
-    with pytest.raises(ValueError, match="ambiguous rules"):
-        _run(_context(storage=[_storage("P0000001")]), rules)
 
 
 def test_invalid_rule_effective_date_is_rejected() -> None:
