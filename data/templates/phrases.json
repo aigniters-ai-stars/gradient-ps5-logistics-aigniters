@@ -1,9 +1,47 @@
 {
   "contract_styles": [
     "table",
+    "table_natural",
     "list",
     "prose"
   ],
+  "service_labels": {
+    "relabel": [
+      "relabelling",
+      "re-labelling",
+      "relabel"
+    ],
+    "restack": [
+      "restacking",
+      "re-stacking",
+      "restack"
+    ],
+    "shrink_wrap": [
+      "shrink wrapping",
+      "shrink-wrap",
+      "re-wrapping"
+    ],
+    "rush_crossdock": [
+      "rush cross-docking",
+      "expedited cross-dock",
+      "priority cross-dock"
+    ],
+    "storage_past_free_days": [
+      "storage beyond the free days",
+      "extended storage",
+      "storage after the free period"
+    ],
+    "dock_time_past_free_time": [
+      "detention",
+      "dock time beyond free time",
+      "waiting time at the dock"
+    ],
+    "after_hours_receiving": [
+      "after-hours receiving",
+      "out-of-hours unloading",
+      "receiving outside business hours"
+    ]
+  },
   "clause_intros": {
     "relabel": [
       "Re-labelling of inbound or stored pallets with corrected customer SKUs, ASN barcodes, or compliance stickers.",

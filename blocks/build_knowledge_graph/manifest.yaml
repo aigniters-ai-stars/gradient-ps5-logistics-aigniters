@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=../../contract/manifest.schema.json
+name: build_knowledge_graph
+version: 1.0.0
+description: >
+  Builds a domain Knowledge Graph connecting clients, warehouses, contracts,
+  numbered clauses (billable, exclusion, and rate-revision links), and service
+  types directly from normalized tables and markdown contract documents.
+use_when:
+  - Constructing an entity and contract-clause Knowledge Graph when no pre-built graph.json exists.
+not_for:
+  - Loading raw CSVs, parsing full rate terms, or pricing operational events.
+inputs:
+  - name: clients
+    type: list[ClientIn]
+  - name: warehouses
+    type: list[WarehouseIn]
+outputs:
+  - name: graph_data
+    type: GraphFileDict
+    description: Serialized knowledge graph nodes and edges built from data files.
+  - name: node_count
+    type: int
+  - name: edge_count
+    type: int
+  - name: summary
+    type: str
+data_needed:
+  - clean.task_log
+  - clean.dock_events
+  - clean.storage
+  - documents:contracts
+writes: []
+needs_approval: false
+settings:
+  contracts_folder:
+    default: contracts
+  service_codes:
+    default:
+      - relabel
+      - restack
+      - shrink_wrap
+      - rush_crossdock
+      - storage_past_free_days
+      - dock_time_past_free_time
+      - after_hours_receiving
+  operational_tables:
+    default:
+      - clean.task_log
+      - clean.dock_events
+      - clean.storage
+use_case_types:
+  - decision_intelligence
+  - analytics_automation

@@ -16,12 +16,13 @@ How should we find billable extra work in free-text warehouse supervisor notes (
 
 ## Data
 
-- **Seed 42 (`data/out`, Loginex-aligned schema):** 6 clients (`C01`–`C06`), 2 warehouses (`W01` `Asia/Kolkata`, `W02` `Asia/Singapore`), 150,000 tasks, 20,000 dock events, 7,500 storage stays, 3,050 supervisor notes, and 36 existing invoice lines. Planted answer key: **400** billable unbilled events (₹877,610.00; 93.17% `<= ₹25,000`) and **150** non-billable look-alikes (`40 warehouse_fault`, `38 within_free_time`, `36 excluded_client`, `36 already_billed`).
-- **Blind hand-labelled set (`research/testset/notes_100.jsonl`):** 100 supervisor notes labelled blind before inspecting `_key/answer_key.json`. **Agreement: 95/100 (5% disagreement).** All 5 disagreements (`N00144`, `N00145`, `N00148`, `N00149`, `N00153`) described genuine billable `relabel`/`restack` work in text, which `_key` marks `billable=false` solely because those references appear in `invoice_lines.csv` (`already_billed`) — confirming that work extraction (Stage 3) and duplicate/invoice adjudication (Stage 4) should stay separate.
+- **Seed 42 (2026-12-07 live-model comparison run, pre-SCHEMA alignment):** 6 clients (`C01`–`C06`), 2 warehouses (`W01` `Asia/Kolkata`, `W02` `Asia/Singapore`), 150,000 tasks, 20,000 dock events, 7,500 storage stays, 3,050 supervisor notes, and 36 existing invoice lines. Planted answer key: **400** billable unbilled events (₹877,610.00; 93.17% `<= ₹25,000`) and **150** non-billable look-alikes (`40 warehouse_fault`, `38 within_free_time`, `36 excluded_client`, `36 already_billed`).
+- **Updated 7-block `SCHEMA.md` architecture (2026-12-09):** 6 clients (`CL01`–`CL06`), 2 warehouses (`WH01` `Asia/Kolkata`, `WH02` `Asia/Dubai`), `auto_add_limit_inr = 25,000`. With fuzzy Damerau-Levenshtein matching added to `classify_supervisor_notes` and cross-team table/prose/revision fixes in `parse_contract_rules`, the offline pipeline achieves **100.0% PASS** across 7 tested seeds (`42`, `101`, `7`, `202`, `555`, `777`, `999`) and matches **400/400** billable events (`0` missed, `0` charge/service errors) on LogiNex's `seed 123` dataset.
+- **Blind hand-labelled set (`research/testset/notes_100.jsonl`):** 100 supervisor notes labelled blind before inspecting `_key/answer_key.json`. **Agreement: 95/100 (5% disagreement).** All 5 disagreements (`N00144`, `N00145`, `N00148`, `N00149`, `N00153`) described genuine billable `relabel`/`restack` work in text, which `_key` marks `billable=false` solely because those references appear in `invoice_lines.csv` (`already_billed`) — confirming that work extraction (`classify_supervisor_notes`) and duplicate/invoice adjudication (`decide_and_price`) should stay separate.
 
 ## Results
 
-### Supervisor Note Extraction (Research Question, Seed 42)
+### Supervisor Note Extraction (Research Question, 2026-12-07 Seed 42 Baseline)
 
 | Measure | `keyword` | `model` | `model_with_clauses` |
 |---|---:|---:|---:|
@@ -33,7 +34,7 @@ How should we find billable extra work in free-text warehouse supervisor notes (
 | Cost (USD) | $0.0000 | **$0.0660** | $0.0822 |
 | Runtime (s) | 0.24 | 43.96 | 46.88 |
 
-### End-to-End Pass Test (`make eval DATA_DIR=data/out`)
+### End-to-End Pass Test (`make eval DATA_DIR=data/out`, 2026-12-07 Baseline)
 
 | Measure | Offline (`keyword`) | `azure:gpt-6.2-sol` | `foundry:claude-sonnet-5-5` |
 |---|---:|---:|---:|
@@ -46,11 +47,11 @@ How should we find billable extra work in free-text warehouse supervisor notes (
 
 ## Decision
 
-Choose **`model`** (`note_method: model`) as the default for `find_billable_events`, paired with deterministic rule adjudication in `decide_and_price` and the tool-using `Agent` loop on injection/ambiguous cases:
-1. **`model` beat `model_with_clauses` on both recall (`100.0%` vs. `89.4%`) and cost (`$0.0660` vs. `$0.0822`).** Including 24 rate-card clauses inside the note-classification prompt added prompt noise and caused the model to become overly conservative on valid notes. Keeping Stage 3 focused purely on *what work happened* and Stage 4 (`decide_and_price`) focused on *contract clauses, exclusions, and invoice deduplication* gave 100% end-to-end recovery.
-2. **`keyword` alone is insufficient (`80.5%` on Seed 42, `78.9%` on Seed 101)** because it misses typos (`relabld`) and paraphrases (`skids tipped`, `hot transfer`, `re-ticketed`), though it remains a reliable zero-cost fallback when offline or if `ModelError` occurs.
+Choose **`model`** (`note_method: model`) as the default for `classify_supervisor_notes`, paired with deterministic rule adjudication in `decide_and_price` and the tool-using `Agent` loop on injection/ambiguous cases:
+1. **`model` beat `model_with_clauses` on both recall (`100.0%` vs. `89.4%`) and cost (`$0.0660` vs. `$0.0822`).** Including 24 rate-card clauses inside the note-classification prompt added prompt noise and caused the model to become overly conservative on valid notes. Keeping `classify_supervisor_notes` focused purely on *what work happened* and `decide_and_price` focused on *contract clauses, exclusions, and invoice deduplication* gave 100% end-to-end recovery.
+2. **Offline `keyword` fallback hardened with fuzzy matching:** Original regexes scored `80.5%` on Dec 7 Seed 42 / `78.9%` on Seed 101; adding `SCHEMA.md` abbreviations plus Damerau-Levenshtein (distance <= 1) matching lifted offline recovery to **100.0%** across all 7 tested seeds while `model` remains preferred when `.env` is configured to catch arbitrary free-text paraphrases.
 3. We would revisit `model_with_clauses` only if a future contract introduced note-specific work definitions that could not be separated from rate-card adjudication.
-4. *Stage merge note:* Stages 5 and 6 (`add invoice lines within limits` and `report recovered revenue`) are combined into `blocks/route_and_report` because both operate in a single pass over the adjudicated `decisions` list without additional model calls.
+4. *Architecture note:* Stage 3 was cleanly split into `find_structured_events` (SQL rules) + `classify_supervisor_notes` (NLP/LLM), Stage 1's graph build moved into `build_knowledge_graph`, and Stages 5 & 6 (`route_and_report`) stay unified in a single deterministic pass over adjudicated decisions.
 
 ## What failed and what we fixed
 

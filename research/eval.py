@@ -386,7 +386,7 @@ def evaluate(
             unattended=True,
             model=None,
             overrides={
-                "events": {"note_method": "keyword"},
+                "notes": {"note_method": "keyword"},
                 "priced": {"use_agent": False},
             },
             runs_dir=runs_dir,
