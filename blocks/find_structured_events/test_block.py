@@ -462,15 +462,15 @@ def test_whitespace_padded_revision_reference_resolves_to_original_clause() -> N
     assert [rule.clause_ref for rule in active] == ["§8.1"]
 
 
-def test_exact_warehouse_rule_takes_precedence_over_all_rule() -> None:
-    all_rule = _rule(
-        "§2.1", "storage_past_free_days", warehouse_id="ALL", free_allowance=10
+def test_exact_warehouse_rule_takes_precedence_over_other_warehouse_rule() -> None:
+    other_warehouse_rule = _rule(
+        "§2.1", "storage_past_free_days", warehouse_id="WH02", free_allowance=7
     )
     exact_rule = _rule(
         "§2.2", "storage_past_free_days", warehouse_id="WH01", free_allowance=14
     )
     row = _storage("P0000001", storage_days=12)
-    out = _run(_context(storage=[row]), [all_rule, exact_rule])
+    out = _run(_context(storage=[row]), [other_warehouse_rule, exact_rule])
 
     assert out.candidates == []
     assert out.storage_count == 0
@@ -671,6 +671,15 @@ def test_relevant_rule_rejects_invalid_identity_references(
     rule = _rule("§2.1", "storage_past_free_days").model_copy(update={field: value})
 
     with pytest.raises(ValueError, match=field):
+        _validated_rules([rule])
+
+
+def test_relevant_rule_rejects_undefined_all_warehouse_scope() -> None:
+    rule = _rule(
+        "§2.1", "storage_past_free_days", warehouse_id="ALL", free_allowance=14
+    )
+
+    with pytest.raises(ValueError, match="warehouse_id"):
         _validated_rules([rule])
 
 

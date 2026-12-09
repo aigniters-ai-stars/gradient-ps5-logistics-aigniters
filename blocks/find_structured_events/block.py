@@ -214,7 +214,7 @@ def _validated_rules(rules: list[RuleIn]) -> dict[tuple[str, str, str], list[Rul
                 raise ValueError(f"rule {rule.clause_ref!r}: {field} must not be empty")
         if not re.fullmatch(r"CL\d{2}", rule.client_id):
             raise ValueError(f"rule {rule.clause_ref!r}: invalid client_id")
-        if not re.fullmatch(r"(?:WH\d{2}|ALL)", rule.warehouse_id):
+        if not re.fullmatch(r"WH\d{2}", rule.warehouse_id):
             raise ValueError(f"rule {rule.clause_ref!r}: invalid warehouse_id")
         if not re.fullmatch(r"§\d+\.\d+", rule.clause_ref):
             raise ValueError(f"rule {rule.clause_ref!r}: invalid clause_ref")
@@ -332,30 +332,26 @@ def _active_rules(
     svc: str,
     event_date: dt.date,
 ) -> list[RuleIn]:
-    for warehouse in (wid, "ALL") if wid != "ALL" else ("ALL",):
-        scope = rules_by_scope.get((cid, warehouse, svc), [])
-        bases = [
-            rule
-            for rule in scope
-            if rule.replaces_clause is None
-            and dt.date.fromisoformat(rule.effective_from) <= event_date
+    scope = rules_by_scope.get((cid, wid, svc), [])
+    bases = [
+        rule
+        for rule in scope
+        if rule.replaces_clause is None
+        and dt.date.fromisoformat(rule.effective_from) <= event_date
+    ]
+    active: list[RuleIn] = []
+    for original in bases:
+        applicable = [
+            original,
+            *(
+                rule
+                for rule in scope
+                if rule.replaces_clause == original.clause_ref
+                and dt.date.fromisoformat(rule.effective_from) <= event_date
+            ),
         ]
-        if not bases:
-            continue
-        active: list[RuleIn] = []
-        for original in bases:
-            applicable = [
-                original,
-                *(
-                    rule
-                    for rule in scope
-                    if rule.replaces_clause == original.clause_ref
-                    and dt.date.fromisoformat(rule.effective_from) <= event_date
-                ),
-            ]
-            active.append(max(applicable, key=lambda rule: rule.effective_from))
-        return sorted(active, key=lambda rule: (rule.clause_ref, rule.effective_from))
-    return []
+        active.append(max(applicable, key=lambda rule: rule.effective_from))
+    return sorted(active, key=lambda rule: (rule.clause_ref, rule.effective_from))
 
 
 class FindStructuredEvents(
