@@ -76,6 +76,9 @@ class FindStructuredEventsOutput(BaseModel):
 class FindStructuredEventsSettings(BaseModel):
     default_free_dock_hours: int = Field(default=2, ge=0)
     default_free_storage_days: int = Field(default=14, ge=0)
+    task_to_service: dict[str, str] = Field(
+        default_factory=lambda: dict(TASK_TO_SERVICE)
+    )
 
 
 def _active_rule(
@@ -91,7 +94,14 @@ def _active_rule(
     ]
     if not hits:
         return None
-    hits.sort(key=lambda r: (r.effective_from, r.replaces_clause is not None))
+    hits.sort(
+        key=lambda r: (
+            r.effective_from,
+            r.warehouse_id != "ALL",
+            r.replaces_clause is not None,
+            r.clause_ref,
+        )
+    )
     return hits[-1]
 
 
@@ -110,14 +120,19 @@ class FindStructuredEvents(
         candidates: list[CandidateEvent] = []
 
         # 1. Task log candidates (only billable task_codes)
-        task_codes_sql = ", ".join(f"'{k}'" for k in TASK_TO_SERVICE)
-        tasks = ctx.store.query(
-            "SELECT task_id, warehouse_id, client_id, task_date, task_code, pallet_id "
-            f"FROM clean.task_log WHERE task_code IN ({task_codes_sql})"
+        task_map = settings.task_to_service
+        task_codes_sql = ", ".join(f"'{k}'" for k in task_map)
+        tasks = (
+            ctx.store.query(
+                "SELECT task_id, warehouse_id, client_id, task_date, task_code, pallet_id "
+                f"FROM clean.task_log WHERE task_code IN ({task_codes_sql})"
+            )
+            if task_map
+            else []
         )
         task_count = 0
         for t in tasks:
-            svc = TASK_TO_SERVICE[str(t["task_code"])]
+            svc = task_map[str(t["task_code"])]
             tid = str(t["task_id"])
             candidates.append(
                 CandidateEvent(
@@ -137,11 +152,20 @@ class FindStructuredEvents(
             task_count += 1
 
         # 2. Dock event candidates (after_hours_receiving & dock_time_past_free_time)
+        min_free_dock_hrs = min(
+            (
+                r.free_allowance
+                for r in inputs.rules
+                if r.service_code == "dock_time_past_free_time"
+            ),
+            default=settings.default_free_dock_hours,
+        )
+        min_free_dock_mins = min_free_dock_hrs * 60
         docks = ctx.store.query(
             "SELECT dock_event_id, trailer_id, client_id, warehouse_id, arrived_at, "
             "arrived_date, total_dock_minutes, business_dock_minutes, arrived_in_business_hours "
             "FROM clean.dock_events "
-            "WHERE NOT arrived_in_business_hours OR total_dock_minutes > 60"
+            f"WHERE NOT arrived_in_business_hours OR total_dock_minutes > {min_free_dock_mins}"
         )
         dock_count = 0
         for d in docks:

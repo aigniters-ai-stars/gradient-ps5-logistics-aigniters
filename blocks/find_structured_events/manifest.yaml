@@ -34,6 +34,13 @@ settings:
     default: 2
   default_free_storage_days:
     default: 14
+  task_to_service:
+    default:
+      RELABEL: relabel
+      RESTACK: restack
+      SHRINK_WRAP: shrink_wrap
+      XDOCK_RUSH: rush_crossdock
+      RUSH_XDOCK: rush_crossdock
 use_case_types:
   - process_automation
   - analytics_automation

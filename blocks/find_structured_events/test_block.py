@@ -152,3 +152,86 @@ def test_finds_structured_candidates_deterministically() -> None:
     assert refs["dock:DCK1"].service_code == "after_hours_receiving"
     assert refs["dock:DCK2"].qty == 1.0  # 180 biz mins - 120 free mins = 60m = 1 hr
     assert refs["storage:PAL9"].qty == 5.0
+
+
+def test_zero_free_dock_hours_under_60_minutes_and_custom_task_mapping() -> None:
+    store = Store(dry_run=True)
+    store.load_rows(
+        "raw.task_log",
+        [
+            {
+                "task_id": "T9",
+                "warehouse_id": "WH01",
+                "client_id": "CL01",
+                "ts": "2026-10-15T10:00:00+05:30",
+                "task_date": "2026-10-15",
+                "task_code": "CUSTOM_WRAP",
+                "pallet_id": "P009",
+                "labour_minutes": 15.0,
+                "operator_id": "OP1",
+            }
+        ],
+    )
+    store.write_query("clean.task_log", "SELECT * FROM raw.task_log")
+    store.load_rows(
+        "raw.dock_events",
+        [
+            {
+                "dock_event_id": "D9",
+                "trailer_id": "TRL09",
+                "client_id": "CL01",
+                "warehouse_id": "WH01",
+                "arrived_at": "2026-10-15T10:00:00+05:30",
+                "arrived_date": "2026-10-15",
+                "total_dock_minutes": 45.0,
+                "business_dock_minutes": 45.0,
+                "arrived_in_business_hours": True,
+            }
+        ],
+    )
+    store.write_query("clean.dock_events", "SELECT * FROM raw.dock_events")
+    store.load_rows(
+        "raw.storage",
+        [
+            {
+                "pallet_id": "P009",
+                "client_id": "CL01",
+                "warehouse_id": "WH01",
+                "received_at": "2026-11-01",
+                "shipped_at": "2026-11-05",
+                "storage_days": 4,
+            }
+        ],
+    )
+    store.write_query("clean.storage", "SELECT * FROM raw.storage")
+
+    out = (
+        FindStructuredEvents()
+        .run(
+            FindStructuredEventsInput(
+                rules=[
+                    RuleIn(
+                        client_id="CL01",
+                        clause_ref="§6.1",
+                        warehouse_id="WH01",
+                        service_code="dock_time_past_free_time",
+                        unit="per started hour",
+                        rate=1000.0,
+                        free_allowance=0,
+                        minimum_charge=0.0,
+                        business_hours=False,
+                        effective_from="1900-01-01",
+                    )
+                ]
+            ),
+            make_context(
+                store=store,
+                settings={"task_to_service": {"CUSTOM_WRAP": "shrink_wrap"}},
+            ),
+        )
+        .output
+    )
+    refs = {c.event_ref: c for c in out.candidates}
+    assert refs["task:T9"].service_code == "shrink_wrap"
+    assert refs["dock:D9"].service_code == "dock_time_past_free_time"
+    assert refs["dock:D9"].qty == 1.0

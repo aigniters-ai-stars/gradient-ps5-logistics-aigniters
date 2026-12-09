@@ -583,3 +583,72 @@ def test_runs_without_clean_tables_and_respects_custom_source_settings() -> None
         "orders.csv",
         "agreements/CL01.md",
     }
+
+
+def test_dynamic_contract_file_from_graph_and_trailer_dedup() -> None:
+    store = Store(dry_run=True)
+    dock_ev = CandidateIn(
+        event_ref="dock:DE1",
+        source_type="dock",
+        source_id="DE1",
+        client_id="CL01",
+        warehouse_id="WH01",
+        service_code="after_hours_receiving",
+        qty=1.0,
+        event_date="2026-10-15",
+        trailer_id="TRL500",
+        quote="arrived after hours",
+    )
+    note_dup = CandidateIn(
+        event_ref="note:N500",
+        source_type="note",
+        source_id="N500",
+        client_id="CL01",
+        warehouse_id="WH01",
+        service_code="after_hours_receiving",
+        qty=1.0,
+        event_date="2026-10-15",
+        trailer_id="TRL500",
+        quote="trailer TRL500 arrived late",
+    )
+    rule = RuleIn(
+        client_id="CL01",
+        clause_ref="§7.1",
+        warehouse_id="WH01",
+        service_code="after_hours_receiving",
+        unit="per trailer",
+        rate=5000.0,
+        free_allowance=0,
+        minimum_charge=0.0,
+        business_hours=False,
+        effective_from="1900-01-01",
+    )
+    out = (
+        DecideAndPrice()
+        .run(
+            DecidePriceInput(
+                candidates=[dock_ev, note_dup],
+                rules=[rule],
+                fault_notices=[],
+                graph_data={
+                    "nodes": [
+                        {
+                            "id": "CL01",
+                            "type": "client",
+                            "props": {"contract_file": "legal/acme_master.md"},
+                        }
+                    ],
+                    "edges": [],
+                },
+            ),
+            make_context(store=store),
+        )
+        .output
+    )
+    assert out.billable_count == 1
+    assert out.decisions[0].source_refs == ["dock:DE1", "note:N500"]
+    assert {e.source for e in out.decisions[0].evidence} == {
+        "dock_events.csv",
+        "supervisor_notes.csv",
+        "legal/acme_master.md",
+    }

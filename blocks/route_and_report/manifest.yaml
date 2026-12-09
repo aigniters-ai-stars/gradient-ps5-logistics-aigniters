@@ -45,5 +45,7 @@ needs_approval: false
 settings:
   limit_override_inr:
     default: null
+  currency:
+    default: INR
 use_case_types:
   - process_automation
