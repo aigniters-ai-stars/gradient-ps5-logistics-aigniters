@@ -1,7 +1,7 @@
-"""build_knowledge_graph: construct a domain Knowledge Graph from tables and contracts.
+"""build_knowledge_graph: construct a domain Knowledge Graph from entities and contracts.
 
-Reusable graph builder for logistics contracts and operational entities:
-  - Builds client, warehouse, contract, clause, and service nodes.
+Reusable graph builder across use cases:
+  - Builds client, warehouse/site, contract, clause, and service/category nodes.
   - Links client -> contract (governed_by), client -> warehouse (operates_in),
     contract -> clause (has_clause), clause -> warehouse (applies_at),
     clause -> service (covers_service or excludes_service), and
@@ -19,8 +19,9 @@ from contract.block import Block, BlockContext, BlockResult
 from contract.store import StoreError
 
 CLAUSE_RE = re.compile(r"§\d+\.\d+")
-WAREHOUSE_RE = re.compile(r"\bW(?:H)?\d{2}\b")
+WAREHOUSE_FALLBACK_RE = re.compile(r"\bW(?:H)?\d{2}\b")
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+TABLE_NAME_RE = re.compile(r"^(raw|clean|kpi)\.[a-z_][a-z0-9_]*$")
 MONEY_RE = re.compile(
     r"(?:(?:INR|Rs\.?|₹)\s*[0-9][0-9,]*(?:\.[0-9]+)?|[0-9][0-9,]*(?:\.[0-9]+)?\s*rupees\b)",
     re.IGNORECASE,
@@ -29,7 +30,7 @@ REPLACES_RE = re.compile(
     r"(?:replaces|amends|supersedes)\s+(?:clause\s+)?(§\d+\.\d+)",
     re.IGNORECASE,
 )
-SERVICE_CODES = (
+DEFAULT_SERVICE_CODES = [
     "relabel",
     "restack",
     "shrink_wrap",
@@ -37,8 +38,12 @@ SERVICE_CODES = (
     "storage_past_free_days",
     "dock_time_past_free_time",
     "after_hours_receiving",
-)
-OPERATIONAL_TABLES = ("clean.task_log", "clean.dock_events", "clean.storage")
+]
+DEFAULT_OPERATIONAL_TABLES = [
+    "clean.task_log",
+    "clean.dock_events",
+    "clean.storage",
+]
 
 
 class ClientIn(BaseModel):
@@ -75,6 +80,12 @@ class BuildKnowledgeGraphOutput(BaseModel):
 
 class BuildKnowledgeGraphSettings(BaseModel):
     contracts_folder: str = "contracts"
+    service_codes: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_SERVICE_CODES)
+    )
+    operational_tables: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_OPERATIONAL_TABLES)
+    )
 
 
 def _split_clause_chunks(text: str) -> list[tuple[str, str]]:
@@ -136,6 +147,27 @@ def _is_exclusion_clause(clean_text: str) -> bool:
     )
 
 
+def _extract_warehouse_ids(clean_text: str, known_warehouses: list[str]) -> list[str]:
+    found: list[str] = []
+    for wid in known_warehouses:
+        if re.search(rf"\b{re.escape(wid)}\b", clean_text):
+            found.append(wid)
+    if found:
+        return list(dict.fromkeys(found))
+    return list(dict.fromkeys(WAREHOUSE_FALLBACK_RE.findall(clean_text)))
+
+
+def _extract_revision_target(clean_text: str, cref: str) -> tuple[str, str]:
+    dates = DATE_RE.findall(clean_text)
+    rep_m = REPLACES_RE.search(clean_text)
+    if rep_m:
+        return rep_m.group(1), (dates[0] if dates else "")
+    refs = CLAUSE_RE.findall(clean_text)
+    if len(refs) >= 2 and refs[1] != cref and dates:
+        return refs[1], dates[0]
+    return "", ""
+
+
 class BuildKnowledgeGraph(Block[BuildKnowledgeGraphInput, BuildKnowledgeGraphOutput]):
     name = "build_knowledge_graph"
     input_model = BuildKnowledgeGraphInput
@@ -146,6 +178,7 @@ class BuildKnowledgeGraph(Block[BuildKnowledgeGraphInput, BuildKnowledgeGraphOut
         self, inputs: BuildKnowledgeGraphInput, ctx: BlockContext
     ) -> BlockResult[BuildKnowledgeGraphOutput]:
         settings = BuildKnowledgeGraphSettings.model_validate(ctx.settings)
+        known_wh_ids = [w.warehouse_id for w in inputs.warehouses]
 
         nodes: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []
@@ -169,7 +202,7 @@ class BuildKnowledgeGraph(Block[BuildKnowledgeGraphInput, BuildKnowledgeGraphOut
                 "warehouse",
                 {"tz": w.tz, "open_time": w.open_time, "close_time": w.close_time},
             )
-        for svc in SERVICE_CODES:
+        for svc in settings.service_codes:
             add_node(f"SVC:{svc}", "service", {"service_code": svc})
         for c in inputs.clients:
             add_node(
@@ -181,12 +214,13 @@ class BuildKnowledgeGraph(Block[BuildKnowledgeGraphInput, BuildKnowledgeGraphOut
             add_node(ctr_id, "contract", {"client_id": c.client_id})
             add_edge(c.client_id, ctr_id, "governed_by")
 
-        # Client <-> Warehouse relationships from whichever clean operational tables exist
+        # Client <-> Warehouse relationships from whichever operational tables exist
         existing_tables = set(ctx.store.tables())
         selects = [
-            f"SELECT DISTINCT client_id, warehouse_id FROM {tbl}"
-            for tbl in OPERATIONAL_TABLES
-            if tbl in existing_tables
+            f"SELECT DISTINCT client_id, warehouse_id FROM {tbl} "
+            "WHERE client_id IS NOT NULL AND warehouse_id IS NOT NULL"
+            for tbl in settings.operational_tables
+            if TABLE_NAME_RE.match(tbl) and tbl in existing_tables
         ]
         if selects:
             pairs = ctx.store.query(" UNION ".join(selects))
@@ -210,14 +244,12 @@ class BuildKnowledgeGraph(Block[BuildKnowledgeGraphInput, BuildKnowledgeGraphOut
                 continue
             for cref, raw_chunk in _split_clause_chunks(doc["text"]):
                 clean = raw_chunk.replace("**", "").replace("`", "")
+                lower_clean = clean.lower()
                 cl_node = f"{cid}:{cref}"
-                svcs = [s for s in SERVICE_CODES if s in clean]
-                whs = list(dict.fromkeys(WAREHOUSE_RE.findall(clean)))
+                svcs = [s for s in settings.service_codes if s.lower() in lower_clean]
+                whs = _extract_warehouse_ids(clean, known_wh_ids)
                 is_exclusion = _is_exclusion_clause(clean)
-                rep_m = REPLACES_RE.search(clean)
-                replaces_ref = rep_m.group(1) if rep_m else ""
-                dates = DATE_RE.findall(clean)
-                eff_from = dates[0] if (rep_m and dates) else ""
+                replaces_ref, eff_from = _extract_revision_target(clean, cref)
 
                 add_node(
                     cl_node,

@@ -205,3 +205,61 @@ def test_runs_gracefully_without_operational_tables_or_contracts() -> None:
     graph = Graph(GraphFile.model_validate(out.graph_data))
     assert len(graph.neighbors("CL01", edge_type="governed_by")) == 1
     assert out.node_count >= 9  # 1 client + 1 contract + 1 warehouse + 7 services = 10
+
+
+def test_custom_domain_ids_and_revision_table_without_hardcoding(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "agreements").mkdir()
+    (tmp_path / "agreements" / "ACME.md").write_text(
+        "# Service Agreement ACME\n"
+        "| §1.1 | HUB_NORTH | `custom_audit` | per order | 500.00 |\n"
+        "| §8.1 | §1.1 | 2026-10-15 | `custom_audit` | HUB_NORTH | 650.00 |\n",
+        encoding="utf-8",
+    )
+    store = Store(dry_run=True)
+    store.load_dir(tmp_path)
+    out = (
+        BuildKnowledgeGraph()
+        .run(
+            BuildKnowledgeGraphInput(
+                clients=[
+                    ClientIn(
+                        client_id="ACME",
+                        name="Acme Corp",
+                        contract_file="agreements/ACME.md",
+                    )
+                ],
+                warehouses=[
+                    WarehouseIn(
+                        warehouse_id="HUB_NORTH",
+                        tz="UTC",
+                        open_time="09:00",
+                        close_time="17:00",
+                    )
+                ],
+            ),
+            make_context(
+                store=store,
+                settings={
+                    "contracts_folder": "agreements",
+                    "service_codes": ["custom_audit"],
+                    "operational_tables": [],
+                },
+            ),
+        )
+        .output
+    )
+    graph = Graph(GraphFile.model_validate(out.graph_data))
+    assert [n["id"] for n in graph.neighbors("ACME:§1.1", edge_type="applies_at")] == [
+        "HUB_NORTH"
+    ]
+    assert [
+        n["id"] for n in graph.neighbors("ACME:§1.1", edge_type="covers_service")
+    ] == ["SVC:custom_audit"]
+    assert [
+        n["id"]
+        for n in graph.neighbors(
+            "ACME:§8.1", edge_type="revises_clause", direction="out"
+        )
+    ] == ["ACME:§1.1"]

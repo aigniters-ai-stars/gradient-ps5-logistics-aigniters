@@ -34,6 +34,20 @@ needs_approval: false
 settings:
   contracts_folder:
     default: contracts
+  service_codes:
+    default:
+      - relabel
+      - restack
+      - shrink_wrap
+      - rush_crossdock
+      - storage_past_free_days
+      - dock_time_past_free_time
+      - after_hours_receiving
+  operational_tables:
+    default:
+      - clean.task_log
+      - clean.dock_events
+      - clean.storage
 use_case_types:
   - decision_intelligence
   - analytics_automation
