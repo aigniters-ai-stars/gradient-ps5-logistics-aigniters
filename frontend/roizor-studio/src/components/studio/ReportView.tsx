@@ -19,6 +19,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { kindOf } from "@/data/taxonomy";
+import { useLiveRun } from "@/lib/backendApi";
 import type { FlowNode, Graph } from "@/lib/flow";
 import { AlertIcon, ArrowRightIcon, ChartColumnIcon, CircleCheckIcon, DownloadIcon, SendIcon, SparklesIcon, TrendingDownIcon, TrendingUpIcon, WorkflowIcon } from "@/lib/icons";
 import { periodLabel, reportOf, type Breakdown, type KpiFigure, type Period, type Report } from "@/lib/report";
@@ -43,6 +44,7 @@ const fmtOf = (k: KpiFigure) => (v: number) => {
   if (sample.endsWith("pts")) return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} pts`;
   if (sample.endsWith("%")) return `${v.toFixed(1)}%`;
   if (sample.startsWith("£")) return v >= 1e6 ? `£${(v / 1e6).toFixed(2)}M` : `£${(v / 1e3).toFixed(1)}K`;
+  if (sample.startsWith("INR") || sample.startsWith("₹")) return v >= 1e6 ? `₹${(v / 1e6).toFixed(2)}M` : `₹${(v / 1e3).toFixed(1)}K`;
   if (sample.endsWith("×")) return `${v.toFixed(2)}×`;
   return v.toFixed(1);
 };
@@ -95,7 +97,8 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
   const [compare, setCompare] = useState(true);
   const [focus, setFocus] = useState<string | null>(null);
   const [chart, setChart] = useState<"area" | "bars">("area");
-  const r = useMemo(() => reportOf(spec, graph, period), [spec, graph, period]);
+  const liveRun = useLiveRun();
+  const r = useMemo(() => reportOf(spec, graph, period, liveRun), [spec, graph, period, liveRun]);
   const kind = kindOf(spec.kind);
   const k = r.kpis.find((x) => x.id === focus) ?? r.kpis[0];
   const s = r.sources;
@@ -162,11 +165,13 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
         </header>
 
         <div className="view__note" role="note">
-          {live ? <Badge tone="success" dot live>Live</Badge> : <Badge tone="info">Preview</Badge>}
+          {live || liveRun ? <Badge tone="success" dot live>Live backend</Badge> : <Badge tone="info">Preview</Badge>}
           <span className="small">
-            {live
-              ? `Each run fills this in with real data${r.schedule ? ` (${r.schedule})` : ""} and sends it to ${r.recipients.join(", ") || "the recipients"}.`
-              : `Sample figures: this is what each run will produce${r.schedule ? ` (${r.schedule})` : ""}. Going live fills it with real data.`}
+            {liveRun && spec.area === "logistics-billing"
+              ? `Populated from real Statement 5 run ${liveRun.run_id} on ${liveRun.data_dir} (${liveRun.total_model_calls} model calls, $${liveRun.total_cost_usd.toFixed(4)}).`
+              : live
+                ? `Each run fills this in with real data${r.schedule ? ` (${r.schedule})` : ""} and sends it to ${r.recipients.join(", ") || "the recipients"}.`
+                : `Sample figures: this is what each run will produce${r.schedule ? ` (${r.schedule})` : ""}. Going live or running Test run on a 3PL Logistics flow fills it with real data.`}
           </span>
         </div>
 

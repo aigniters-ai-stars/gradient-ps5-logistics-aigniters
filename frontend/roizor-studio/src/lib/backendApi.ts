@@ -1,0 +1,124 @@
+/*
+ * API client and reactive store bridging ROIzor Studio to the Statement 5 Python backend (demo/server.py).
+ * Gracefully degrades to offline Studio behavior if the local API server is not running.
+ */
+import { useSyncExternalStore } from "react";
+
+export type BackendStepResult = {
+  step_id: string;
+  block: string | null;
+  status: string;
+  seconds: number;
+  ms: number;
+  notes: string[];
+  model_calls: number;
+  cost_usd: number;
+};
+
+export type BackendLineSample = {
+  event_ref: string;
+  client_id: string;
+  service_code: string;
+  clause_ref: string;
+  charge: number;
+  route: "auto_added" | "analyst";
+  evidence?: { source: string; id: string; quote?: string | null }[];
+};
+
+export type BackendScore = {
+  planted_billable_events: number;
+  planted_unbilled_value: number;
+  lines_total: number;
+  auto_added_lines: number;
+  analyst_lines: number;
+  total_recovered_value: number;
+  auto_recovered_value: number;
+  total_recovery_rate: number;
+  auto_recovery_rate: number;
+  auto_right_rate: number;
+  non_billable_rate: number;
+  double_billed_events: number;
+  already_billed_violations: number;
+  evidence_coverage: number;
+  missing_citations: number;
+  tag_summary: Record<string, string>;
+  passed: boolean;
+};
+
+export type LiveRunResponse = {
+  run_id: string;
+  status: string;
+  dry_run: boolean;
+  model: string;
+  data_dir: string;
+  total_model_calls: number;
+  total_cost_usd: number;
+  runtime_s: number;
+  steps: BackendStepResult[];
+  route: {
+    auto_added_count?: number;
+    analyst_count?: number;
+    auto_added_inr?: number;
+    analyst_inr?: number;
+    total_recovered_inr?: number;
+    by_client?: Record<string, number>;
+    by_clause?: Record<string, number>;
+    summary?: string;
+    analyst_sample?: BackendLineSample[];
+    auto_sample?: BackendLineSample[];
+  };
+  score: BackendScore | null;
+  logs: string[];
+};
+
+let latestLiveRun: LiveRunResponse | null = null;
+const listeners = new Set<() => void>();
+
+export function setLatestLiveRun(run: LiveRunResponse | null): void {
+  latestLiveRun = run;
+  listeners.forEach((l) => l());
+}
+
+export function getLatestLiveRun(): LiveRunResponse | null {
+  return latestLiveRun;
+}
+
+export function useLiveRun(): LiveRunResponse | null {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    getLatestLiveRun,
+  );
+}
+
+export async function runStatement5Pipeline(params: {
+  data_dir?: string;
+  dry_run?: boolean;
+  note_method?: string;
+  use_agent?: boolean;
+  currency?: string;
+}): Promise<LiveRunResponse | null> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 120_000);
+  try {
+    const resp = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as LiveRunResponse;
+    if (data && Array.isArray(data.steps)) {
+      setLatestLiveRun(data);
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}

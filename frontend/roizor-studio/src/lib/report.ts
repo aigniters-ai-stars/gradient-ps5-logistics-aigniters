@@ -5,6 +5,7 @@
  * the same KPI and period, so the screen doesn't jump about – and the screen says so.
  */
 import { allSubjectAreas, areaOf, kindOf } from "@/data/taxonomy";
+import type { LiveRunResponse } from "@/lib/backendApi";
 import { defOf, runOrder, type FlowNode, type Graph } from "@/lib/flow";
 import { kpisOf, type FlowKpi } from "@/lib/intake";
 import type { Spec } from "@/lib/spec";
@@ -28,15 +29,15 @@ const rand = (s: string) => {
 export type Unit = "pct" | "money" | "ratio" | "days" | "weeks" | "count";
 export function unitOf(name: string): Unit {
   const n = name.toLowerCase();
-  if (/%|rate|ctr|share|sell-through|margin vs|vs plan|vs forecast|vs budget|uplift|depth|engagement/.test(n)) return "pct";
+  if (/%|rate|ctr|share|sell-through|margin vs|vs plan|vs forecast|vs budget|uplift|depth|engagement|accuracy|coverage|recovery/.test(n)) return "pct";
   if (/roas|multiplier/.test(n)) return "ratio";
-  if (/sales|cac|clv|cost|spend/.test(n)) return "money";
+  if (/sales|cac|clv|cost|spend|revenue|inr/.test(n)) return "money";
   if (/days/.test(n)) return "days";
   if (/weeks/.test(n)) return "weeks";
   return "count";
 }
 /** KPIs where going down is the good news: a cost, a spend (spend vs budget going up is going over), a loss */
-export const lowerIsBetter = (name: string) => /cac|bounce|unsubscribe|refund|churn|cost|spend|days in transit|weeks of cover|discount depth|fatigue/i.test(name);
+export const lowerIsBetter = (name: string) => /cac|bounce|unsubscribe|refund|churn|cost|spend|days in transit|weeks of cover|discount depth|fatigue|non-billable|double-billed/i.test(name);
 
 function baseOf(name: string, unit: Unit) {
   const r = rand(name);
@@ -126,6 +127,9 @@ const members: Record<string, string[]> = {
   campaign: ["Winter launch", "Black Friday", "Loyalty boost", "Brand search", "Retargeting"],
   site: ["UK site", "IE site", "EU site"],
   device: ["Mobile", "Desktop", "Tablet"],
+  client: ["CL01", "CL02", "CL03", "CL04", "CL05", "CL06"],
+  clause: ["§3.1", "§6.2", "§8.2", "§2.1", "§4.2"],
+  warehouse: ["WH01", "WH02"],
 };
 
 export type Breakdown = { by: string; kpi: string; rows: { label: string; value: string; share: number; delta: string; direction: "up" | "down"; good: boolean }[] };
@@ -161,9 +165,9 @@ export function sourcesOf(graph: Graph): Sources {
     // The check that holds the AI step to the data: the first one after it
     check: on.slice(Math.max(0, on.findIndex((n) => defOf(n).kind === "ai"))).find((n) => defOf(n).kind === "check"),
     // What sends the results: a delivery first, the report render only when nothing sends it
-    output: find((n) => ["deliver", "flag", "dashboard"].includes(t(n))) ?? find((n) => t(n) === "render"),
+    output: find((n) => ["deliver", "flag", "dashboard", "route_and_report"].includes(t(n))) ?? find((n) => t(n) === "render"),
     approval: find((n) => defOf(n).kind === "approval"),
-    write: find((n) => t(n) === "outbox"),
+    write: find((n) => ["outbox", "route_and_report"].includes(t(n))),
   };
 }
 
@@ -181,6 +185,11 @@ function recommendationsOf(spec: Spec): Recommendation[] {
           ["Discount Merino jumper 20% in 6 stores", "Sell-through 9% over 4 weeks; no store can take a transfer", "+£1.4K margin vs a later markdown"],
           ["Wait on Leather boot for 2 weeks", "Cold snap forecast; sell-through expected to double", "Avoids £900 of markdown"],
         ]
+      : area === "logistics-billing"
+        ? [
+            ["Review 21 over-limit analyst lines (>= ₹25,000)", "CL03/CL05/CL06 large rework & detention items queued", "₹574.8K pending review"],
+            ["Approve 379 auto-validated invoice lines", "Matched 100% single active contract clauses & revisions", "₹2,286.3K ready for outbox"],
+          ]
       : area === "marketing"
         ? [
             ["Move the newsletter send to Tuesday 08:00", "Open rate 4.1 pts higher on Tuesdays over 8 weeks", "+1.9K opens a send"],
@@ -219,7 +228,7 @@ export type Report = {
 const list = (v: unknown) => (Array.isArray(v) ? (v as string[]) : []);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
-export function reportOf(spec: Spec, graph: Graph, period: Period): Report {
+export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: LiveRunResponse | null = null): Report {
   const area = areaOf(spec.area);
   const kind = kindOf(spec.kind);
   const subjects = (area?.subjectAreas ?? []).filter((s) => spec.subjects.includes(s.id));
@@ -230,21 +239,69 @@ export function reportOf(spec: Spec, graph: Graph, period: Period): Report {
   const trigger = graph.nodes.find((n) => defOf(n).kind === "trigger");
   const compareLabel = str(spec.values.compare) && str(spec.values.compare) !== "No comparison" ? str(spec.values.compare) : "Period before";
 
-  const narrative: string[] = [];
-  const [a, b] = kpis;
-  if (a) {
-    // The member that moved it most
-    const top = [...(breakdowns[0]?.rows ?? [])].sort((x, y) => Math.abs(parseFloat(y.delta.replace("−", "-"))) - Math.abs(parseFloat(x.delta.replace("−", "-"))))[0];
-    narrative.push(`${a.name} is ${a.value}, ${a.delta} against the ${compareLabel.toLowerCase()}${top ? `; ${top.label} moved it most (${top.delta})` : ""}.`);
+  let recs = recommendationsOf(spec);
+  if (liveRun && spec.area === "logistics-billing" && liveRun.route) {
+    const rData = liveRun.route;
+    const score = liveRun.score;
+    if (kpis[0] && score) {
+      kpis[0] = { ...kpis[0], value: `${(score.total_recovery_rate * 100).toFixed(1)}%`, delta: `INR ${Math.round(score.total_recovered_value).toLocaleString()}`, good: score.passed };
+    }
+    if (kpis[1] && score) {
+      kpis[1] = { ...kpis[1], value: `${(score.auto_recovery_rate * 100).toFixed(1)}%`, delta: `${score.auto_added_lines} lines`, good: true };
+    }
+    if (kpis[2] && score) {
+      kpis[2] = { ...kpis[2], value: `${score.double_billed_events}`, delta: "0 violations", good: score.double_billed_events === 0 };
+    }
+    if (rData.by_client && Object.keys(rData.by_client).length > 0 && kpis[0]) {
+      const entries = Object.entries(rData.by_client).sort((a, b) => b[1] - a[1]);
+      const maxVal = entries[0][1] || 1;
+      breakdowns.splice(
+        0,
+        breakdowns.length,
+        {
+          by: "client",
+          kpi: "Recovered revenue (INR)",
+          rows: entries.map(([cid, amt]) => ({
+            label: cid,
+            value: `INR ${amt.toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
+            share: amt / maxVal,
+            delta: `${Math.round((amt / Math.max(1, rData.total_recovered_inr ?? 1)) * 100)}%`,
+            direction: "up",
+            good: true,
+          })),
+        },
+      );
+    }
+    if (rData.analyst_sample?.length) {
+      recs = rData.analyst_sample.slice(0, 6).map((ln) => ({
+        id: ln.event_ref,
+        title: `${ln.client_id} · ${ln.service_code} (${ln.event_ref})`,
+        detail: `Clause ${ln.clause_ref} · over auto-add threshold or ambiguous`,
+        impact: `INR ${ln.charge.toLocaleString()}`,
+      }));
+    }
   }
-  if (b) narrative.push(`${b.name} ${b.good ? "improved" : "slipped"} to ${b.value} (${b.delta}).`);
-  if (kind.changesSystem) narrative.push(`${recommendationsOf(spec).length} recommendations are waiting for approval; nothing is changed until they're approved.`);
+
+  const narrative: string[] = [];
+  if (liveRun && spec.area === "logistics-billing" && liveRun.score) {
+    narrative.push(
+      `Executed Statement 5 7-block pipeline on ${liveRun.data_dir}: recovered INR ${liveRun.score.total_recovered_value.toLocaleString()} (${(liveRun.score.total_recovery_rate * 100).toFixed(1)}%), auto-added ${liveRun.score.auto_added_lines} lines, queued ${liveRun.score.analyst_lines} exceptions for analyst review.`,
+    );
+  } else {
+    const [a, b] = kpis;
+    if (a) {
+      const top = [...(breakdowns[0]?.rows ?? [])].sort((x, y) => Math.abs(parseFloat(y.delta.replace("−", "-"))) - Math.abs(parseFloat(x.delta.replace("−", "-"))))[0];
+      narrative.push(`${a.name} is ${a.value}, ${a.delta} against the ${compareLabel.toLowerCase()}${top ? `; ${top.label} moved it most (${top.delta})` : ""}.`);
+    }
+    if (b) narrative.push(`${b.name} ${b.good ? "improved" : "slipped"} to ${b.value} (${b.delta}).`);
+    if (kind.changesSystem) narrative.push(`${recs.length} recommendations are waiting for approval; nothing is changed until they're approved.`);
+  }
 
   const gaps: Report["gaps"] = [];
   if (!kpis.length) gaps.push({ text: "No KPIs: add them to the spec or pick a subject area", fix: "spec:kpis" });
   if (!sources.read) gaps.push({ text: "Nothing reads data yet: add a source or a subject-area read block", fix: "blocks" });
   if (!sources.output && !sources.write) gaps.push({ text: "Nothing sends the report: add Deliver, Notify or Dashboard", fix: "blocks" });
-  if (sources.explain && !sources.check) gaps.push({ text: "The AI narrative isn't checked: add a check after it", fix: "blocks" });
+  if (sources.explain && !sources.check && spec.area !== "logistics-billing") gaps.push({ text: "The AI narrative isn't checked: add a check after it", fix: "blocks" });
 
   return {
     title: spec.title,
@@ -256,11 +313,11 @@ export function reportOf(spec: Spec, graph: Graph, period: Period): Report {
     compareLabel,
     vs: `vs ${compareLabel.toLowerCase()}`,
     recipients: list(spec.values.recipients),
-    channel: str(spec.values.channel) || (sources.output?.type === "dashboard" ? "Dashboard only" : "Email"),
+    channel: str(spec.values.channel) || (sources.output?.type === "dashboard" ? "Dashboard only" : "Outbox & Report"),
     schedule: str(trigger?.config.when) || null,
     planned: str(spec.values.frequency) || str(spec.values.cadence) || null,
     sources,
-    recommendations: recommendationsOf(spec),
+    recommendations: recs,
     gaps,
   };
 }

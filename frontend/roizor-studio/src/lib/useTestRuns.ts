@@ -1,9 +1,10 @@
 /*
- * Test runs: walk the flow's steps in run order with sample data, one after another, timing each.
- * Nothing real runs: each step takes a believable time for its kind (an AI step longest), and a step that's off,
- * still needs input, or is the failure path is skipped. Every run is kept, newest first, for the run panel.
+ * Test runs: walk the flow's steps in run order.
+ * For Statement 5 (3PL Logistics Billing) flows, attempts to execute the real 7-block Python pipeline
+ * via /api/run (demo/server.py); if the API server is unavailable, falls back cleanly to browser simulation.
  */
 import { useEffect, useRef, useState } from "react";
+import { runStatement5Pipeline } from "@/lib/backendApi";
 import { defOf, needsOf, runOrder, type FlowNode, type Graph, type StepKind } from "@/lib/flow";
 
 export type StepRunStatus = "queued" | "running" | "done" | "skipped";
@@ -28,7 +29,18 @@ export type TestRun = {
   steps: StepRun[];
   /** Total time, once done */
   ms?: number;
+  live?: boolean;
 };
+
+const STATEMENT5_BLOCKS = new Set([
+  "load_logistics_kpi",
+  "build_knowledge_graph",
+  "parse_contract_rules",
+  "find_structured_events",
+  "classify_supervisor_notes",
+  "decide_and_price",
+  "route_and_report",
+]);
 
 /** A stable number from a step's id, so a step takes about the same time on every run */
 const hash = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
@@ -57,6 +69,7 @@ export const fmtMs = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toF
 export function useTestRuns(graph: Graph) {
   const [runs, setRuns] = useState<TestRun[]>([]);
   const timer = useRef<number | undefined>(undefined);
+  const activeRun = useRef<number>(0);
   /** The flow the last run ran on: once it changes, the canvas stops showing that run's results */
   const [ranOn, setRanOn] = useState<Graph | null>(null);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -70,12 +83,57 @@ export function useTestRuns(graph: Graph) {
     const g = graph;
     const order = runOrder(g);
     const n = (runs[0]?.n ?? 0) + 1;
+    activeRun.current = n;
     const startedAt = Date.now();
     setRanOn(g);
-    setRuns((rs) => [{ n, startedAt, status: "running", steps: order.map((s) => ({ id: s.id, title: s.title, kind: defOf(s).kind, status: "queued" })) }, ...rs]);
+    setRuns((rs) => [
+      { n, startedAt, status: "running", steps: order.map((s) => ({ id: s.id, title: s.title, kind: defOf(s).kind, status: "queued" })) },
+      ...rs,
+    ]);
+
+    const isStatement5 = order.some((s) => STATEMENT5_BLOCKS.has(s.type));
+    if (isStatement5) {
+      const notesNode = order.find((s) => s.type === "classify_supervisor_notes");
+      const routeNode = order.find((s) => s.type === "route_and_report");
+      const noteMethod = typeof notesNode?.config.note_method === "string" ? notesNode.config.note_method : "model";
+      const currency = typeof routeNode?.config.currency === "string" ? routeNode.config.currency : "INR";
+
+      update(n, (r) => ({ ...r, steps: r.steps.map((x) => ({ ...x, status: "running", at: 0 })) }));
+      void runStatement5Pipeline({ data_dir: "data/out", dry_run: true, note_method: noteMethod, currency }).then((liveRes) => {
+        if (activeRun.current !== n) return;
+        if (liveRes && liveRes.status === "ok") {
+          const byBlock = new Map(liveRes.steps.filter((bs) => bs.block).map((bs) => [bs.block!, bs]));
+          let clock = 0;
+          let skipped = 0;
+          const mapped: StepRun[] = order.map((s) => {
+            const reason = skipReason(s, g);
+            if (reason) {
+              if (defOf(s).kind !== "exception") skipped++;
+              return { id: s.id, title: s.title, kind: defOf(s).kind, status: "skipped", at: clock, ms: 0, reason };
+            }
+            const real = byBlock.get(s.type);
+            const ms = real ? Math.max(1, real.ms) : durationOf(s);
+            const at = clock;
+            clock += ms;
+            return { id: s.id, title: s.title, kind: defOf(s).kind, status: "done", at, ms };
+          });
+          update(n, (r) => ({ ...r, status: skipped ? "skipped" : "passed", steps: mapped, ms: clock, live: true }));
+          return;
+        }
+        // Fallback to local simulated step walk if demo API server isn't running
+        simulateSteps(n, order, g);
+      });
+      return;
+    }
+
+    simulateSteps(n, order, g);
+  };
+
+  const simulateSteps = (n: number, order: FlowNode[], g: Graph) => {
     let clock = 0;
     let skipped = 0;
     const step = (i: number) => {
+      if (activeRun.current !== n) return;
       if (i >= order.length) {
         update(n, (r) => ({ ...r, status: skipped ? "skipped" : "passed", ms: clock }));
         return;
@@ -91,7 +149,6 @@ export function useTestRuns(graph: Graph) {
       const ms = durationOf(s);
       const at = clock;
       update(n, (r) => ({ ...r, steps: r.steps.map((x, j) => (j === i ? { ...x, status: "running", at } : x)) }));
-      // Real time, a little shorter for the long ones, so a run takes a few seconds
       timer.current = window.setTimeout(() => {
         clock += ms;
         update(n, (r) => ({ ...r, steps: r.steps.map((x, j) => (j === i ? { ...x, status: "done", ms } : x)) }));

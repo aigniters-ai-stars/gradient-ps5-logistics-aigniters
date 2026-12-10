@@ -12,18 +12,23 @@ not_for:
 inputs:
   - name: clients
     type: list[ClientIn]
+    description: Client metadata records with client_id, name, and contract_file paths.
   - name: warehouses
     type: list[WarehouseIn]
+    description: Warehouse sites with tz, operating hours, and holiday calendars.
 outputs:
   - name: graph_data
     type: GraphFileDict
     description: Serialized knowledge graph nodes and edges built from data files.
   - name: node_count
     type: int
+    description: Total number of distinct entity and clause nodes added to the graph.
   - name: edge_count
     type: int
+    description: Total number of directed relationship edges added to the graph.
   - name: summary
     type: str
+    description: Human-readable count summary of graph nodes and edges.
 data_needed:
   - clean.task_log
   - clean.dock_events
@@ -34,6 +39,7 @@ needs_approval: false
 settings:
   contracts_folder:
     default: contracts
+    description: Fallback document subfolder for client contract markdown files.
   service_codes:
     default:
       - relabel
@@ -43,11 +49,13 @@ settings:
       - storage_past_free_days
       - dock_time_past_free_time
       - after_hours_receiving
+    description: List of service codes registered as SVC:* nodes and scanned inside clauses.
   operational_tables:
     default:
       - clean.task_log
       - clean.dock_events
       - clean.storage
+    description: Normalized DuckDB tables queried to infer client operates_in warehouse links.
 use_case_types:
   - decision_intelligence
   - analytics_automation

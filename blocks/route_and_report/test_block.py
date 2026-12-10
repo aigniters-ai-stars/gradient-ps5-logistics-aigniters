@@ -163,7 +163,9 @@ def test_hardened_routing_boundaries_cross_ref_dedup_and_evidence_fallback(
             billable=True,
             reason="billable",
             decided_by="rules",
-            evidence=[Evidence(source="supervisor_notes.csv", id="N10", quote="relabel")],
+            evidence=[
+                Evidence(source="supervisor_notes.csv", id="N10", quote="relabel")
+            ],
         ),
         # Missing primary evidence -> synthetic fallback citation and routed to analyst
         PricedDecisionIn(
