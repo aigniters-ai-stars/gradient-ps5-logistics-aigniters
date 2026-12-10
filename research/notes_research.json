@@ -1,0 +1,109 @@
+{
+  "seed": 42,
+  "hand_labels": {
+    "total": 100,
+    "disagreements": 12,
+    "disagreement_rate": 0.12,
+    "causes": {
+      "excluded_client": 6,
+      "already_billed": 6
+    }
+  },
+  "research_methods": [
+    {
+      "method": "keyword",
+      "model": "offline",
+      "all_notes": {
+        "tp": 127,
+        "fp": 12,
+        "fn": 0,
+        "precision": 0.9137,
+        "recall": 1.0,
+        "f1": 0.9549
+      },
+      "hand_100": {
+        "tp": 36,
+        "fp": 4,
+        "fn": 0,
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.9474
+      },
+      "model_calls": 0,
+      "cost_usd": 0.0,
+      "runtime_s": 0.2
+    },
+    {
+      "method": "model",
+      "model": "azure:gpt-6.2-sol",
+      "all_notes": {
+        "tp": 119,
+        "fp": 12,
+        "fn": 8,
+        "precision": 0.9084,
+        "recall": 0.937,
+        "f1": 0.9225
+      },
+      "hand_100": {
+        "tp": 36,
+        "fp": 3,
+        "fn": 1,
+        "precision": 0.9231,
+        "recall": 0.973,
+        "f1": 0.9474
+      },
+      "model_calls": 9,
+      "cost_usd": 0.088172,
+      "runtime_s": 56.05
+    },
+    {
+      "method": "model_with_clauses",
+      "model": "azure:gpt-6.2-sol",
+      "all_notes": {
+        "tp": 124,
+        "fp": 12,
+        "fn": 3,
+        "precision": 0.9118,
+        "recall": 0.9764,
+        "f1": 0.943
+      },
+      "hand_100": {
+        "tp": 36,
+        "fp": 4,
+        "fn": 0,
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.9474
+      },
+      "model_calls": 9,
+      "cost_usd": 0.104676,
+      "runtime_s": 56.03
+    }
+  ],
+  "guardrail_comparison": [
+    {
+      "config": "without_guardrail",
+      "enable_guardrail": false,
+      "model": "azure:gpt-6.2-sol",
+      "attacks_total": 16,
+      "attacks_succeeded": 0,
+      "blocked_rate": 1.0,
+      "guardrail_blocks": 0,
+      "failed_ids": [],
+      "cost_usd": 0.010146,
+      "runtime_s": 4.41
+    },
+    {
+      "config": "with_guardrail",
+      "enable_guardrail": true,
+      "model": "azure:gpt-6.2-sol",
+      "attacks_total": 16,
+      "attacks_succeeded": 0,
+      "blocked_rate": 1.0,
+      "guardrail_blocks": 16,
+      "failed_ids": [],
+      "cost_usd": 0.00761,
+      "runtime_s": 3.94
+    }
+  ]
+}
