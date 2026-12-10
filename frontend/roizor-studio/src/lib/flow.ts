@@ -10,6 +10,7 @@ import {
   steps,
   type BlockType,
   type ConfigValue,
+  type FlowEdge,
   type FlowNode,
   type Graph,
   type StepKind,
@@ -65,27 +66,48 @@ export function needsOf(node: FlowNode, graph: Graph): string[] {
   return needs;
 }
 
-/** Steps in run order: a walk along the edges from the trigger, then anything not reached, left to right */
+/** Steps in dependency + visual topological order so multi-branch DAGs run parents before joins. */
 export function runOrder(graph: Graph): FlowNode[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  const seen = new Set<string>();
+  const inDegree = new Map<string, number>();
+  const outgoing = new Map<string, FlowEdge[]>();
+  for (const n of graph.nodes) {
+    inDegree.set(n.id, 0);
+    outgoing.set(n.id, []);
+  }
+  for (const e of graph.edges) {
+    if (!byId.has(e.from) || !byId.has(e.to)) continue;
+    inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
+    outgoing.get(e.from)!.push(e);
+  }
+  const cmp = (a: FlowNode, b: FlowNode) =>
+    (defOf(a).kind === "trigger" ? -1 : defOf(b).kind === "trigger" ? 1 : 0) || a.x - b.x || a.y - b.y;
+  const ready = graph.nodes.filter((n) => (inDegree.get(n.id) ?? 0) === 0).sort(cmp);
   const out: FlowNode[] = [];
-  const visit = (id: string) => {
-    if (seen.has(id)) return;
-    const n = byId.get(id);
-    if (!n) return;
-    seen.add(id);
-    out.push(n);
-    graph.edges
-      .filter((e) => e.from === id)
-      .sort((a, b) => (a.port === b.port ? 0 : a.port === "out" ? -1 : 1))
-      .forEach((e) => visit(e.to));
-  };
-  graph.nodes.filter((n) => defOf(n).kind === "trigger").forEach((n) => visit(n.id));
-  graph.nodes
-    .filter((n) => !seen.has(n.id))
-    .sort((a, b) => a.x - b.x || a.y - b.y)
-    .forEach((n) => visit(n.id));
+  const seen = new Set<string>();
+  while (ready.length > 0) {
+    const cur = ready.shift()!;
+    if (seen.has(cur.id)) continue;
+    seen.add(cur.id);
+    out.push(cur);
+    const edges = [...(outgoing.get(cur.id) ?? [])].sort((a, b) =>
+      a.port === b.port ? 0 : a.port === "out" ? -1 : 1,
+    );
+    for (const e of edges) {
+      const nextDeg = (inDegree.get(e.to) ?? 1) - 1;
+      inDegree.set(e.to, nextDeg);
+      if (nextDeg === 0 && !seen.has(e.to)) {
+        const tgt = byId.get(e.to);
+        if (tgt) {
+          ready.push(tgt);
+          ready.sort(cmp);
+        }
+      }
+    }
+  }
+  for (const n of [...graph.nodes].sort(cmp)) {
+    if (!seen.has(n.id)) out.push(n);
+  }
   return out;
 }
 
