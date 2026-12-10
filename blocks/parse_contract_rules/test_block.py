@@ -545,3 +545,267 @@ def test_all_warehouse_is_still_allowed_for_services_find_events_ignores(
 ) -> None:
     out = _run(tmp_path, "§1.1 covers `relabel`. Rate is INR 200.00 per pallet.\n")
     assert [(r.clause_ref, r.warehouse_id) for r in out.rules] == [("§1.1", "ALL")]
+
+
+def test_cross_team_seven_column_table_prose_and_section90_revision(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts" / "CL03.md").write_text(
+        "# Warehousing Services Agreement\n"
+        "## Rate Schedule\n"
+        "| Clause | Service | Warehouse | Rate | Free | Minimum | Conditions |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| §1.1 | extended storage (storage_past_free_days) | WH01 | ₹45 per pallet per calendar day | 17 free days | - | Excludes warehouse fault |\n"
+        "| §2.2 | detention (dock_time_past_free_time) | WH01 | 222 rupees per hour | 3 free hours, business hours only | ₹900 | Excludes warehouse fault |\n"
+        "| §3.1 | Relabeling (relabel) | WH01 | 159 rupees per pallet | - | - | Excludes warehouse fault |\n"
+        "## Exclusions\n"
+        "§4.1 Re-wrapping [shrink_wrap] at WH01 and WH02 is included in the monthly handling fee and is not charged separately.\n"
+        "§5.1 The Client is not charged for restacking [restack] at WH01 and WH02: this work is covered by the handling fee.\n"
+        "## Prose\n"
+        "§6.1 Extra storage (storage_past_free_days) at WH02 is billed at INR 50 per pallet per calendar day.\n"
+        "Free period: 13 days from receipt.\n"
+        "A minimum charge of Rs. 600 applies per event.\n"
+        "Free time counts in business hours only.\n"
+        "## Rate revisions\n"
+        "§90.1 With effect from 2026-10-17, §3.1 is revised to 399 rupees for each pallet. All other terms of §3.1 stay as they are.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "clients.csv").write_text(
+        "client_id,name,contract_file\nCL03,Velvetmoss Cosmetics,contracts/CL03.md\n",
+        encoding="utf-8",
+    )
+    store = Store(dry_run=True)
+    store.load_dir(tmp_path)
+    out = (
+        ParseContractRules()
+        .run(
+            ParseContractsInput(
+                clients=[
+                    ClientIn(
+                        client_id="CL03",
+                        name="Velvetmoss Cosmetics",
+                        contract_file="contracts/CL03.md",
+                    )
+                ]
+            ),
+            make_context(store=store),
+        )
+        .output
+    )
+    assert out.failed_clauses == []
+    assert len(out.rules) == 5
+    by_ref = {r.clause_ref: r for r in out.rules}
+    assert by_ref["§1.1"].service_code == "storage_past_free_days"
+    assert by_ref["§1.1"].warehouse_id == "WH01"
+    assert by_ref["§1.1"].rate == 45.0
+    assert by_ref["§1.1"].free_allowance == 17
+    assert by_ref["§2.2"].business_hours is True
+    assert by_ref["§2.2"].minimum_charge == 900.0
+    assert by_ref["§6.1"].free_allowance == 13
+    assert by_ref["§6.1"].minimum_charge == 600.0
+    assert by_ref["§6.1"].business_hours is True
+    assert by_ref["§90.1"].replaces_clause == "§3.1"
+    assert by_ref["§90.1"].service_code == "relabel"
+    assert by_ref["§90.1"].rate == 399.0
+    assert by_ref["§90.1"].effective_from == "2026-10-17"
+
+
+# ----------------------------------------------------------- PR #3 review fixes
+
+_RELABEL = "§1.1 covers `relabel` at WH01. Rate is INR 200.00 per pallet.\n"
+
+
+def test_passive_voice_revision_target_is_detected(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        _RELABEL
+        + "§8.1 With effect from 2026-10-17, §1.1 is revised to 230 rupees for each "
+        "pallet. All other terms of §1.1 stay as they are.\n"
+        # A base clause that merely mentions another clause is not a revision.
+         + "§2.1 covers `restack` at WH01. Rate is INR 100.00 per pallet; see §1.1. "
+        "In force from 2026-01-01.\n",
+    )
+    by = {r.clause_ref: r for r in out.rules}
+    assert out.failed_clauses == []
+    assert by["§8.1"].replaces_clause == "§1.1"
+    assert (by["§8.1"].rate, by["§8.1"].effective_from) == (230.0, "2026-10-17")
+    assert (by["§8.1"].service_code, by["§8.1"].warehouse_id) == ("relabel", "WH01")
+    assert by["§2.1"].replaces_clause is None
+
+
+def test_covered_by_wording_is_an_exclusion(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        "§5.1 Restacking [restack] at WH01 is covered by the handling fee.\n"
+        + _RELABEL,
+    )
+    assert [r.clause_ref for r in out.rules] == ["§1.1"]
+    assert out.failed_clauses == [] and len(out.exclusions) == 1
+
+
+def test_headerless_table_with_service_in_second_column(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        "| §1.1 | relabel | WH01 | INR 200.00 per pallet | - | - | Excludes warehouse_fault |\n"
+        "| §6.1 | dock_time_past_free_time | WH01 | 1,850 rupees per hour "
+        "| 3 free hours, business hours only | ₹900 | - |\n",
+    )
+    by = {r.clause_ref: r for r in out.rules}
+    assert by["§1.1"].rate == 200.0 and by["§1.1"].unit == "per pallet"
+    assert by["§6.1"].rate == 1850.0 and by["§6.1"].unit == "per hour"
+    assert (by["§6.1"].free_allowance, by["§6.1"].business_hours) == (3, True)
+    assert by["§6.1"].minimum_charge == 900.0
+
+
+def test_multiline_bullet_clauses_keep_their_continuation_lines(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        "- §2.1 restack at WH01:\n"
+        "  Rate is INR 250.00 per pallet.\n"
+        "  - Minimum charge: INR 500.00\n"
+        "- §2.2 `dock_time_past_free_time` at WH01\n"
+        "    rate INR 1,850.00 per started hour,\n"
+        "    free allowance: 3, counted in business hours only.\n"
+        "- §2.3 relabel at WH01: rate INR 200.00 per pallet.\n",
+    )
+    by = {r.clause_ref: r for r in out.rules}
+    assert out.failed_clauses == []
+    assert (by["§2.1"].rate, by["§2.1"].minimum_charge) == (250.0, 500.0)
+    assert (by["§2.2"].rate, by["§2.2"].free_allowance) == (1850.0, 3)
+    assert by["§2.2"].business_hours is True
+    assert by["§2.3"].rate == 200.0  # the next bullet is not swallowed
+
+
+def test_model_repaired_revision_resolves_its_target_even_if_listed_first(
+    tmp_path: Path,
+) -> None:
+    # §0.5 sorts before §1.1, and nothing deterministic names its target, so the
+    # model supplies replaces_clause. The base must be looked up *after* repair.
+    contract = (
+        "§0.5 With effect from 2026-10-15 the charge under §1.1 for relabel at WH01 "
+        "becomes two hundred thirty rupees per pallet.\n" + _RELABEL
+    )
+    reply = _model_reply(
+        clause_ref="§0.5",
+        service_code="relabel",
+        rate=230.0,
+        effective_from="2026-10-15",
+        replaces_clause="§1.1",
+    )
+    out = _run(tmp_path, contract, model=FakeModel([reply]))
+    by = {r.clause_ref: r for r in out.rules}
+    assert out.failed_clauses == [] and out.repaired_count == 1
+    assert (by["§0.5"].replaces_clause, by["§0.5"].rate) == ("§1.1", 230.0)
+    assert by["§0.5"].effective_from == "2026-10-15"
+
+
+def test_chained_revisions_resolve_by_dependency_not_by_date_or_ref_order(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        tmp_path,
+        _RELABEL
+        + "§9.1 Effective 2026-10-15, replaces §1.1 at WH01: new rate INR 230.00.\n"
+        "§8.2 Effective 2026-11-01, replaces §9.1 at WH01: new rate INR 250.00.\n",
+    )
+    by = {r.clause_ref: r for r in out.rules}
+    assert out.failed_clauses == []
+    assert (by["§8.2"].rate, by["§8.2"].replaces_clause) == (250.0, "§1.1")
+
+
+def test_undated_chained_revision_fails_for_the_right_reason(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        _RELABEL
+        + "§8.1 Effective 2026-10-15, replaces §1.1 at WH01: new rate INR 230.00.\n"
+        "§8.2 Replaces §8.1 at WH01: new rate INR 250.00.\n",
+    )
+    assert [r.clause_ref for r in out.rules] == ["§1.1", "§8.1"]
+    assert out.failed_clauses == ["CL01:§8.2"]
+    assert any("no effective date" in w for w in out.warnings)
+    assert not any("not found" in w for w in out.warnings)
+
+
+def test_circular_revisions_fail_instead_of_looping(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        _RELABEL
+        + "§8.1 Effective 2026-10-15, replaces §8.2 at WH01: new rate INR 230.00.\n"
+        "§8.2 Effective 2026-11-01, replaces §8.1 at WH01: new rate INR 250.00.\n",
+    )
+    assert [r.clause_ref for r in out.rules] == ["§1.1"]
+    assert out.failed_clauses == ["CL01:§8.1", "CL01:§8.2"]
+    assert any("circle" in w for w in out.warnings)
+
+
+def test_repair_cannot_widen_a_named_warehouse_to_all(tmp_path: Path) -> None:
+    # The model (hallucinating, or following an injected instruction) answers ALL
+    # for a clause that names WH01: that would price every warehouse at one rate.
+    out = _run(
+        tmp_path,
+        "§2.1 restack at WH01 rate two hundred fifty per pallet.\n",
+        model=FakeModel([_model_reply(warehouse_id="ALL")]),
+    )
+    assert out.rules == [] and out.failed_clauses == ["CL01:§2.1"]
+    assert out.repaired_count == 0
+
+
+def test_repair_cannot_invent_a_replaced_clause_or_a_foreign_warehouse(
+    tmp_path: Path,
+) -> None:
+    contract = "§2.1 restack at WH01 rate two hundred fifty per pallet.\n"
+    invented = _model_reply(replaces_clause="§1.1", effective_from="2026-10-15")
+    other_wh = _model_reply(warehouse_id="WH02")
+    for reply in (invented, other_wh):
+        out = _run(tmp_path, contract, model=FakeModel([reply]))
+        assert out.rules == [] and out.failed_clauses == ["CL01:§2.1"]
+
+
+def test_repair_may_name_all_only_when_the_clause_names_no_warehouse(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        tmp_path,
+        "§2.1 restack rate two hundred fifty per pallet.\n",
+        model=FakeModel([_model_reply(warehouse_id="ALL")]),
+    )
+    assert [(r.clause_ref, r.warehouse_id) for r in out.rules] == [("§2.1", "ALL")]
+
+
+def test_changes_to_revision_wording_and_started_hour_unit(tmp_path: Path) -> None:
+    # Wording emitted by main's generator: "From <date>, the rate in §X changes to ...".
+    out = _run(
+        tmp_path,
+        "| §6.1 | `dock_time_past_free_time` | WH01 | ₹2,180.00 per started hour "
+        "| 2 free hours | - | - |\n"
+        "## Rate revisions\n"
+        "§8.1 From 2026-10-16, the rate in §6.1 changes to ₹2,035.00 per started hour.\n",
+    )
+    by = {r.clause_ref: r for r in out.rules}
+    assert out.failed_clauses == [] and out.warnings == []  # no unit warning either
+    assert by["§6.1"].unit == "per started hour"
+    assert by["§8.1"].replaces_clause == "§6.1"
+    assert (by["§8.1"].rate, by["§8.1"].effective_from) == (2035.0, "2026-10-16")
+    assert (by["§8.1"].free_allowance, by["§8.1"].service_code) == (
+        2,
+        "dock_time_past_free_time",
+    )
+
+
+def test_human_service_labels_are_a_fallback_when_the_code_is_absent(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        tmp_path,
+        "§1.1 covers extended storage at WH01. Rate is INR 150.00 per pallet per "
+        "calendar day. Free allowance: 20.\n"
+        "§2.1 covers waiting time at the dock at WH01. Rate is INR 1,850.00 per "
+        "started hour. Free allowance: 3.\n"
+        "§3.1 covers priority cross-docking at WH01. Rate is INR 500.00 per pallet.\n",
+    )
+    assert {r.clause_ref: r.service_code for r in out.rules} == {
+        "§1.1": "storage_past_free_days",
+        "§2.1": "dock_time_past_free_time",
+        "§3.1": "rush_crossdock",
+    }

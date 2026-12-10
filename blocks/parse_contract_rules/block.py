@@ -70,17 +70,21 @@ UNIT_KEYWORD = {
 SERVICE_ALIASES = {
     "relabel": r"\bre[-_ ]?label(?:l?ing)?\b",
     "restack": r"\bre[-_ ]?stack(?:ing)?\b",
-    "shrink_wrap": r"\bshrink[-_ ]?wrap(?:ping)?\b",
-    "rush_crossdock": r"\brush[-_ ]?cross[-_ ]?dock(?:ing)?\b",
+    "shrink_wrap": r"\bshrink[-_ ]?wrap(?:ping)?\b|\bre[-_ ]?wrapping\b",
+    "rush_crossdock": (r"\b(?:rush|expedited|priority)[-_ ]?cross[-_ ]?dock(?:ing)?\b"),
     "storage_past_free_days": (
         r"\bstorage[-_ ]past[-_ ]free[-_ ]days\b|\bover[-_ ]?stay (?:pallet )?storage\b"
+        r"|\bextended storage\b|\bstorage (?:beyond|after|past) the free (?:days|period)\b"
     ),
     "dock_time_past_free_time": (
         r"\bdock[-_ ]time[-_ ]past[-_ ]free[-_ ]time\b|\bdock detention\b"
+        r"|\bdock time beyond (?:the )?free time\b|\bwaiting time at the dock\b"
+        r"|\bdetention\b"
     ),
     "after_hours_receiving": (
         r"\bafter[-_ ]hours[-_ ]receiving\b"
-        r"|\bout[-_ ]of[-_ ]hours (?:inbound )?receiving\b"
+        r"|\bout[-_ ]of[-_ ]hours (?:inbound )?(?:receiving|unloading)\b"
+        r"|\breceiving outside business hours\b"
     ),
 }
 
@@ -110,6 +114,21 @@ REPLACES_RE = re.compile(
     r"(?:clause\s+|section\s+)?(§\s?\d+\.\d+)",
     re.IGNORECASE,
 )
+PASSIVE_REVISION_RE = re.compile(
+    r"(§\s?\d+\.\d+)\s+(?:is|are|shall\s+be|will\s+be|has\s+been)\s+(?:hereby\s+)?"
+    r"(?:revised|amended|superseded|replaced|changed|updated|modified|adjusted)\b",
+    re.IGNORECASE,
+)
+CHANGE_REVISION_RE = re.compile(
+    r"\b(?:rate|charge|charges|price|fee)\s+(?:in|under|of|for)\s+(§\s?\d+\.\d+)\s+"
+    r"(?:changes|becomes|is\s+(?:changed|now)|will\s+(?:change|become)|shall\s+be)\b",
+    re.IGNORECASE,
+)
+REVISION_WORDS_RE = re.compile(
+    r"\b(?:revised|amended|superseded|replaced|changes?|changed|becomes?|updated"
+    r"|modified|adjusted|new\s+rate)\b",
+    re.IGNORECASE,
+)
 FREE_PATTERNS = (
     r"free[_\s-]+allowance\s*(?:is|of)?\s*[:=]?\s*(\d+)",
     r"free\s+(?:storage\s+|dock\s+)?(?:days|hours|time|period)\s*(?:is|of)?\s*[:=]?\s*(\d+)",
@@ -117,11 +136,12 @@ FREE_PATTERNS = (
     r"first\s+(\d+)\s+(?:calendar\s+)?(?:days|hours)\s+(?:are\s+)?free",
 )
 MINIMUM_RE = re.compile(
-    rf"\bmin(?:imum)?\b(?:\s+charge)?\s*(?:is|of)?\s*[:=]?\s*(?:INR|Rs\.?|₹)?\s*({_NUM})",
+    rf"\bmin(?:imum)?\b(?:\s+charge)?(?:\s+per\s+event)?\s*(?:is|of)?\s*[:=]?\s*(?:INR|Rs\.?|₹)?\s*({_NUM})",
     re.IGNORECASE,
 )
 EXCLUSION_PHRASES = (
     "included in",
+    "covered by",
     "not billed",
     "not charged",
     "no separate charge",
@@ -349,6 +369,39 @@ def find_dates(text: str) -> list[tuple[int, str]]:
     return sorted(out)
 
 
+def revision_target(clean: str, own_ref: str) -> str | None:
+    """The clause a revision replaces, whether worded actively ('replaces §3.1'),
+    passively ('§3.1 is revised to ...'), as 'the rate in §3.1 changes to ...', or
+    only implied: a dated change that names exactly one other clause and uses
+    revision wording."""
+    for pat in (REPLACES_RE, PASSIVE_REVISION_RE, CHANGE_REVISION_RE):
+        for m in pat.finditer(clean):
+            target = normalize_ref(m.group(1))
+            if target != own_ref:
+                return target
+    others = {normalize_ref(r) for r in CLAUSE_RE.findall(clean)} - {own_ref}
+    if (
+        len(others) == 1
+        and find_dates(clean)
+        and REVISION_WORDS_RE.search(clean)
+        and MONEY_RE.search(clean)
+    ):
+        return next(iter(others))
+    return None
+
+
+def unit_from_rate_text(cell: str) -> str | None:
+    """'₹45 per pallet per calendar day' -> 'per pallet per calendar day'."""
+    rest = MONEY_RE.sub("", cell, count=1)
+    m = re.search(
+        r"(?:per|for\s+each|each|/)\s*(?:started\s+)?[a-z]+"
+        r"(?:\s+(?:per|/)\s*(?:calendar\s+)?[a-z]+)?",
+        rest,
+        re.IGNORECASE,
+    )
+    return m.group(0).strip() if m else None
+
+
 def effective_date(text: str) -> str | None:
     dates = find_dates(text)
     if not dates:
@@ -506,6 +559,15 @@ DEFAULT_COLUMNS = {
     "minimum": 6,
     "cond": 7,
 }
+ALT_COLUMNS = {  # Clause | Service | Warehouse | Rate | Free | Minimum | Conditions
+    "clause": 0,
+    "service": 1,
+    "warehouse": 2,
+    "rate": 3,
+    "free": 4,
+    "minimum": 5,
+    "cond": 6,
+}
 _COLUMN_KEYS = (
     ("minimum", re.compile(r"\bmin")),
     ("free", re.compile(r"\bfree")),
@@ -579,8 +641,19 @@ def split_chunks(text: str) -> list[Chunk]:
             chunks.append(Chunk(normalize_ref(ref_m.group(0)), "\n".join(buf)))
             continue
         if ref_m and stripped.startswith(("- ", "* ")):
-            chunks.append(Chunk(normalize_ref(ref_m.group(0)), line))
+            indent = len(line) - len(stripped)
+            buf = [line]
             i += 1
+            while i < len(lines):  # wrapped lines and sub-bullets belong to the clause
+                raw = lines[i]
+                nxt = raw.lstrip()
+                if not nxt or nxt.startswith(("#", "|")) or CLAUSE_RE.search(nxt):
+                    break
+                if len(raw) - len(nxt) <= indent and nxt.startswith(("- ", "* ")):
+                    break  # the next bullet at the same level
+                buf.append(raw)
+                i += 1
+            chunks.append(Chunk(normalize_ref(ref_m.group(0)), "\n".join(buf)))
             continue
         if ref_m and not stripped.startswith("#"):
             buf = [line]
@@ -616,7 +689,11 @@ def _quote(chunk: Chunk) -> str:
 
 def _draft_from_row(chunk: Chunk) -> Draft:
     cells = table_cells(chunk.text)
-    cols = chunk.header or DEFAULT_COLUMNS
+    cols = chunk.header
+    if cols is None:  # no header row: guess the layout from where the service is
+        in2 = len(cells) > 2 and extract_service(cells[2]) is not None
+        in1 = len(cells) > 1 and extract_service(cells[1]) is not None
+        cols = ALT_COLUMNS if in1 and not in2 else DEFAULT_COLUMNS
 
     def cell(key: str) -> str:
         idx = cols.get(key)
@@ -634,11 +711,11 @@ def _draft_from_row(chunk: Chunk) -> Draft:
         quote=_quote(chunk),
         service=extract_service(cell("service")) or extract_service(chunk.text),
         warehouse=wh_cell[0] if len(wh_cell) == 1 else None,
-        unit=cell("unit") or None,
+        unit=cell("unit") or unit_from_rate_text(cell("rate")),
         rate=_amount(cell("rate")) if cell("rate") else None,
         free=int(free_cell.group(0)) if free_cell else free_allowance_in(cond),
         minimum=_amount(min_cell) if min_cell else minimum_in(cond),
-        business_hours=business_hours_in(cond) or None,
+        business_hours=business_hours_in(f"{cell('free')} {cond}") or None,
         effective_from=effective_date(cell("effective") or "") or None,
         replaces=normalize_ref(rep_m.group(1)) if rep_m else None,
         exclusions=exclusions_in(cond),
@@ -647,10 +724,7 @@ def _draft_from_row(chunk: Chunk) -> Draft:
 
 def _draft_from_prose(chunk: Chunk) -> Draft:
     clean = _clean(chunk.text)
-    rep_m = REPLACES_RE.search(clean)
-    replaces = normalize_ref(rep_m.group(1)) if rep_m else None
-    if replaces == chunk.ref:
-        replaces = None
+    replaces = revision_target(clean, chunk.ref)
     first_money = MONEY_RE.search(clean)
     head = clean[: first_money.start()] if first_money else clean
     whs = find_warehouses(head) or find_warehouses(clean)
@@ -742,8 +816,6 @@ def finalize(
         if d.business_hours is not None
         else bool(base and base.business_hours)
     )
-    if svc != "dock_time_past_free_time":
-        biz = False  # only dock detention is counted in business hours
     try:
         rule = BillingRule(
             client_id=client_id,
@@ -778,8 +850,9 @@ def _first_error(exc: Exception) -> str:
     return str(exc)
 
 
-def grounding_problems(rule: BillingRule, text: str, has_base: bool) -> list[str]:
-    """A model-repaired rule is only believed if its facts are in the clause text."""
+def grounding_problems(rule: BillingRule, text: str, ref: str) -> list[str]:
+    """A model-repaired rule is only believed if its facts are in the clause text.
+    `ref` is the clause's own reference (a clause cannot replace itself)."""
     clean = _clean(text)
     nums = numbers_in(clean)
     problems: list[str] = []
@@ -793,13 +866,33 @@ def grounding_problems(rule: BillingRule, text: str, has_base: bool) -> list[str
         problems.append(
             f"minimum_charge {rule.minimum_charge} is not in the clause text"
         )
+    # A revision may omit service and warehouse and inherit them from the clause it
+    # replaces, but only if the text really names that clause.
+    inherits = False
+    if rule.replaces_clause:
+        named = {normalize_ref(r) for r in CLAUSE_RE.findall(clean)} - {ref}
+        if rule.replaces_clause in named:
+            inherits = True
+        else:
+            problems.append(
+                f"replaces_clause {rule.replaces_clause} is not named in the clause text"
+            )
     svc = extract_service(clean)
-    if svc is None and not has_base:
-        problems.append("the clause text does not name a service")
-    elif svc is not None and svc != rule.service_code:
+    if svc is None:
+        if not inherits:
+            problems.append("the clause text does not name a service")
+    elif svc != rule.service_code:
         problems.append(f"service {rule.service_code} contradicts the text ({svc})")
     whs = find_warehouses(clean)
-    if whs and rule.warehouse_id != "ALL" and rule.warehouse_id not in whs:
+    if len(whs) == 1:  # a named warehouse can never be widened to ALL
+        if rule.warehouse_id != whs[0]:
+            problems.append(
+                f"warehouse {rule.warehouse_id} contradicts the clause text ({whs[0]})"
+            )
+    elif len(whs) > 1:
+        if rule.warehouse_id not in (*whs, "ALL"):
+            problems.append(f"warehouse {rule.warehouse_id} is not in the clause text")
+    elif rule.warehouse_id != "ALL" and not inherits:
         problems.append(f"warehouse {rule.warehouse_id} is not in the clause text")
     if rule.effective_from != NO_DATE and rule.effective_from not in {
         v for _, v in find_dates(clean)
@@ -854,9 +947,7 @@ class Repairer:
     def available(self) -> bool:
         return self.enabled and self.attempts < self.max_calls
 
-    def repair(
-        self, client_id: str, chunk: Chunk, base: BillingRule | None
-    ) -> Draft | None:
+    def repair(self, client_id: str, chunk: Chunk) -> Draft | None:
         model = self.ctx.model
         if model is None or not self.available():
             return None
@@ -885,7 +976,7 @@ class Repairer:
             self.ctx.note(f"repair failed for {key}: {exc}")
             return None
         rule = resp.parsed
-        problems = grounding_problems(rule, chunk.text, has_base=base is not None)
+        problems = grounding_problems(rule, chunk.text, chunk.ref)
         if problems:
             self.ctx.note(f"repair rejected for {key}: {'; '.join(problems)}")
             return None
@@ -997,50 +1088,81 @@ def parse_client(
     if non_billing:
         ctx.log(f"{client_id}: skipped {non_billing} non-billing clause(s)")
 
-    base_items = [x for x in drafts if not x[1].replaces]
-    revisions = sorted(
-        (x for x in drafts if x[1].replaces),
-        key=lambda x: (x[1].effective_from or "", x[0].ref),
-    )
     by_ref: dict[str, BillingRule] = {}
-    for chunk, d in [*base_items, *revisions]:
-        key = f"{client_id}:{chunk.ref}"
-        if chunk.ref in by_ref:
-            out.warnings.append(f"{key}: duplicate clause reference; kept the first")
-            continue
-        base = by_ref.get(d.replaces) if d.replaces else None
-        rule, problems, warns = finalize(client_id, d, base)
-        repaired = False
-        needs_missing_base = bool(d.replaces and base is None)
-        if rule is None and not needs_missing_base and repairer.available():
-            fixed = repairer.repair(client_id, chunk, base)
-            if fixed is not None:
-                rule, problems2, warns = finalize(client_id, fixed, base)
-                if rule is None:
-                    problems = [*problems, f"after repair: {'; '.join(problems2)}"]
-                else:
-                    repaired = True
-        if rule is not None and base is not None and base.replaces_clause:
-            # find_structured_events wants every revision to point at the original
-            # clause, not at another revision. The latest date still wins there.
-            rule = rule.model_copy(update={"replaces_clause": base.replaces_clause})
-            warns.append(
-                f"chained revision of {base.clause_ref} re-pointed to original "
-                f"{base.replaces_clause}"
-            )
-        if rule is None:
-            out.failed.append(key)
-            reason = "; ".join(problems) or "could not be read"
-            out.warnings.append(f"{key}: {reason}")
-            ctx.decide(key, "failed", f"{reason} | {d.quote}")
-            continue
-        for w in warns:
-            out.warnings.append(f"{key}: {w}")
-        if repaired:
-            out.repaired.add(chunk.ref)
-            ctx.decide(key, "repaired_by_model", rule.quote)
-        by_ref[chunk.ref] = rule
-        out.rules.append(rule)
+    # Revisions are resolved by dependency, never by date: a revision waits until
+    # the clause it replaces has been settled, so a missing or unparsed date can not
+    # put a chained revision ahead of its target. Each item is (chunk, draft,
+    # already_repaired). An item defers at most once, so the loop always ends.
+    queue = [(c, d, False) for c, d in drafts]
+    queue.sort(key=lambda x: _ref_key(x[0].ref))  # stable: file order within a ref
+    open_refs = {c.ref for c, _, _ in queue}
+
+    def blocked(chunk: Chunk, target: str | None) -> bool:
+        return bool(
+            target and target not in by_ref and target in (open_refs - {chunk.ref})
+        )
+
+    while queue:
+        ready = [x for x in queue if not blocked(x[0], x[1].replaces)]
+        waiting = [x for x in queue if blocked(x[0], x[1].replaces)]
+        if not ready:  # revisions that replace each other in a circle
+            for chunk, d, _ in waiting:
+                key = f"{client_id}:{chunk.ref}"
+                out.failed.append(key)
+                out.warnings.append(f"{key}: revisions replace each other in a circle")
+                ctx.decide(key, "failed", f"circular revision | {d.quote}")
+            break
+        for chunk, d, repaired in ready:
+            key = f"{client_id}:{chunk.ref}"
+            if chunk.ref in by_ref:
+                out.warnings.append(
+                    f"{key}: duplicate clause reference; kept the first"
+                )
+                open_refs.discard(chunk.ref)
+                continue
+            base = by_ref.get(d.replaces) if d.replaces else None
+            rule, problems, warns = finalize(client_id, d, base)
+            missing_target = bool(d.replaces and base is None)
+            if rule is None and not repaired and not missing_target:
+                fixed = (
+                    repairer.repair(client_id, chunk) if repairer.available() else None
+                )
+                if fixed is not None:
+                    if blocked(chunk, fixed.replaces):
+                        # The model found the revision's target; wait for it.
+                        waiting.append((chunk, fixed, True))
+                        continue
+                    # The target is known only now, so look the base up again.
+                    base = by_ref.get(fixed.replaces) if fixed.replaces else None
+                    rule, problems2, warns = finalize(client_id, fixed, base)
+                    if rule is None:
+                        problems = [*problems, f"after repair: {'; '.join(problems2)}"]
+                    else:
+                        repaired = True
+            open_refs.discard(chunk.ref)
+            if rule is not None and base is not None and base.replaces_clause:
+                # find_structured_events wants every revision to point at the
+                # original clause, not at another revision. The latest date still
+                # wins there.
+                rule = rule.model_copy(update={"replaces_clause": base.replaces_clause})
+                warns.append(
+                    f"chained revision of {base.clause_ref} re-pointed to original "
+                    f"{base.replaces_clause}"
+                )
+            if rule is None:
+                out.failed.append(key)
+                reason = "; ".join(problems) or "could not be read"
+                out.warnings.append(f"{key}: {reason}")
+                ctx.decide(key, "failed", f"{reason} | {d.quote}")
+                continue
+            for w in warns:
+                out.warnings.append(f"{key}: {w}")
+            if repaired:
+                out.repaired.add(chunk.ref)
+                ctx.decide(key, "repaired_by_model", rule.quote)
+            by_ref[chunk.ref] = rule
+            out.rules.append(rule)
+        queue = waiting
 
     _enforce_revision_limits(client_id, out, ctx)
 

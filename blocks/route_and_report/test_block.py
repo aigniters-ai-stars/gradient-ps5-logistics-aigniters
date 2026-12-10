@@ -88,3 +88,40 @@ def test_routes_within_limit_and_blocks_duplicates(tmp_path: Path) -> None:
     assert out.analyst_inr == 30000.0
     assert out.total_recovered_inr == 31200.0
     assert not (tmp_path / "outbox").exists()  # dry run writes nothing
+
+
+def test_configurable_currency_label_in_report(tmp_path: Path) -> None:
+    ctx = make_context(
+        dry_run=True,
+        outbox_dir=tmp_path / "outbox",
+        settings={"currency": "USD"},
+    )
+    out = (
+        RouteAndReport()
+        .run(
+            RouteReportInput(
+                decisions=[
+                    PricedDecisionIn(
+                        event_ref="task:T1",
+                        source_refs=["task:T1"],
+                        client_id="CL01",
+                        warehouse_id="WH01",
+                        service_code="relabel",
+                        clause_ref="§1.1",
+                        matched_clause_count=1,
+                        qty=1.0,
+                        rate=100.0,
+                        charge=100.0,
+                        billable=True,
+                        reason="billable",
+                        decided_by="rules",
+                        evidence=[Evidence(source="task_log.csv", id="T1", quote="x")],
+                    )
+                ]
+            ),
+            ctx,
+        )
+        .output
+    )
+    assert "Recovered (USD)" in out.summary
+    assert "USD 100.00" in out.summary
