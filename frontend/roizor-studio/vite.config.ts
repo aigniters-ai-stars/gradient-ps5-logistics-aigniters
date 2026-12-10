@@ -2,6 +2,8 @@ import { fileURLToPath, URL } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+const apiPort = process.env.VITE_API_PORT ?? "8787";
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -10,7 +12,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8787",
+        target: `http://127.0.0.1:${apiPort}`,
         changeOrigin: true,
       },
     },

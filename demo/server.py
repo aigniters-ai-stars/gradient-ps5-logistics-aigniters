@@ -324,6 +324,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, result)
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def make_server(
     host: str = "127.0.0.1", port: int = 8787, root: Path = ROOT
 ) -> ThreadingHTTPServer:
@@ -331,7 +335,7 @@ def make_server(
         pass
 
     ConfiguredHandler.root = root
-    return ThreadingHTTPServer((host, port), ConfiguredHandler)
+    return ReusableThreadingHTTPServer((host, port), ConfiguredHandler)
 
 
 def main() -> None:

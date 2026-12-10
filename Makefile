@@ -6,6 +6,7 @@ export
 SEED ?= 42
 OUT ?= data/out
 DATA_DIR ?= data/out
+API_PORT ?= 8787
 SAMPLE := examples/sample_reviews
 SAMPLE_DATA_DIR ?= $(SAMPLE)/data/out
 
@@ -44,7 +45,7 @@ demo:
 	uv run python -m usecase.run usecase/usecase.yaml --dry-run --data-dir $(DATA_DIR)
 
 demo-api:
-	uv run python -m demo.server --port 8787
+	uv run python -m demo.server --port $(API_PORT)
 
 sample-data:
 	uv run python $(SAMPLE)/data/generate.py --seed $(SEED) --out $(SAMPLE_DATA_DIR)
