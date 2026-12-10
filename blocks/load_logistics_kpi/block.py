@@ -238,7 +238,20 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
                     "storage_days": max(0, (end_d - rec).days),
                 }
             )
-        n_storage = ctx.store.write("clean.storage", clean_storage)
+        if clean_storage:
+            n_storage = ctx.store.write("clean.storage", clean_storage)
+        else:
+            n_storage = ctx.store.write_query(
+                "clean.storage",
+                "SELECT "
+                "CAST(NULL AS VARCHAR) AS pallet_id, "
+                "CAST(NULL AS VARCHAR) AS client_id, "
+                "CAST(NULL AS VARCHAR) AS warehouse_id, "
+                "CAST(NULL AS VARCHAR) AS received_at, "
+                "CAST(NULL AS VARCHAR) AS shipped_at, "
+                "CAST(NULL AS BIGINT) AS storage_days "
+                "WHERE FALSE",
+            )
 
         # 4. Clean dock_events with wall-clock and business-hours dock duration
         raw_docks = ctx.store.query(
@@ -274,7 +287,26 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
                     "arrived_in_business_hours": in_biz,
                 }
             )
-        n_docks = ctx.store.write("clean.dock_events", clean_docks)
+        if clean_docks:
+            n_docks = ctx.store.write("clean.dock_events", clean_docks)
+        else:
+            n_docks = ctx.store.write_query(
+                "clean.dock_events",
+                "SELECT "
+                "CAST(NULL AS VARCHAR) AS dock_event_id, "
+                "CAST(NULL AS VARCHAR) AS trailer_id, "
+                "CAST(NULL AS VARCHAR) AS client_id, "
+                "CAST(NULL AS VARCHAR) AS warehouse_id, "
+                "CAST(NULL AS VARCHAR) AS arrived_at, "
+                "CAST(NULL AS VARCHAR) AS door, "
+                "CAST(NULL AS VARCHAR) AS unload_start, "
+                "CAST(NULL AS VARCHAR) AS unload_end, "
+                "CAST(NULL AS VARCHAR) AS arrived_date, "
+                "CAST(NULL AS DOUBLE) AS total_dock_minutes, "
+                "CAST(NULL AS DOUBLE) AS business_dock_minutes, "
+                "CAST(NULL AS BOOLEAN) AS arrived_in_business_hours "
+                "WHERE FALSE",
+            )
 
         # 5. KPI aggregations
         ctx.store.write_query(
