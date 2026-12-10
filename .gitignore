@@ -14,6 +14,7 @@ runs/
 outbox/
 # Every generated data folder (data/out, data/other, ...); data/templates/ is committed.
 data/*/
+data-LogiNex/
 !data/templates/
 examples/*/data/out/
 examples/*/outbox/
@@ -27,3 +28,9 @@ examples/*/research/results.json
 .DS_Store
 Thumbs.db
 *.log
+
+# Frontend
+node_modules/
+frontend/*/dist/
+frontend/*/.vite/
+*.tsbuildinfo

@@ -75,6 +75,7 @@ class RouteReportOutput(BaseModel):
 
 class RouteReportSettings(BaseModel):
     limit_override_inr: float | None = Field(default=None, gt=0)
+    currency: str = "INR"
 
 
 class RouteAndReport(Block[RouteReportInput, RouteReportOutput]):
@@ -201,24 +202,25 @@ class RouteAndReport(Block[RouteReportInput, RouteReportOutput]):
         if clause_rows:
             ctx.store.write("kpi.recovered_revenue_by_clause", clause_rows)
 
+        cur = settings.currency
         total_inr = round(auto_inr + analyst_inr, 2)
         report_lines = [
             "# 3PL Unbilled Revenue Recovery Report",
             "",
-            f"- **Auto-add limit:** INR {limit:,.2f}",
-            f"- **Auto-added lines:** {auto_count} (INR {auto_inr:,.2f})",
-            f"- **Analyst exception queue:** {analyst_count} (INR {analyst_inr:,.2f})",
-            f"- **Total recovered revenue:** INR {total_inr:,.2f}",
+            f"- **Auto-add limit:** {cur} {limit:,.2f}",
+            f"- **Auto-added lines:** {auto_count} ({cur} {auto_inr:,.2f})",
+            f"- **Analyst exception queue:** {analyst_count} ({cur} {analyst_inr:,.2f})",
+            f"- **Total recovered revenue:** {cur} {total_inr:,.2f}",
             "",
             "## Recovered Revenue by Client",
             "",
-            "| Client | Recovered (INR) |",
+            f"| Client | Recovered ({cur}) |",
             "|---|---:|",
             *(f"| {r['client_id']} | {r['recovered_inr']:,.2f} |" for r in client_rows),
             "",
             "## Top Clauses by Recovered Revenue",
             "",
-            "| Client | Clause | Recovered (INR) |",
+            f"| Client | Clause | Recovered ({cur}) |",
             "|---|---|---:|",
             *(
                 f"| {r['client_id']} | {r['clause_ref']} | {r['recovered_inr']:,.2f} |"
@@ -253,8 +255,8 @@ class RouteAndReport(Block[RouteReportInput, RouteReportOutput]):
             ctx.outbox.write("revenue_recovery_report.md", report_md)
 
         ctx.note(
-            f"Routed {len(lines)} lines: auto_added={auto_count} (INR {auto_inr:,.2f}), "
-            f"analyst={analyst_count} (INR {analyst_inr:,.2f})."
+            f"Routed {len(lines)} lines: auto_added={auto_count} ({cur} {auto_inr:,.2f}), "
+            f"analyst={analyst_count} ({cur} {analyst_inr:,.2f})."
         )
         return ctx.result(
             RouteReportOutput(
