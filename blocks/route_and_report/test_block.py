@@ -125,3 +125,88 @@ def test_configurable_currency_label_in_report(tmp_path: Path) -> None:
     )
     assert "Recovered (USD)" in out.summary
     assert "USD 100.00" in out.summary
+
+
+def test_hardened_routing_boundaries_cross_ref_dedup_and_evidence_fallback(
+    tmp_path: Path,
+) -> None:
+    decisions = [
+        # Valid line with primary evidence exactly at rounded limit -> auto_added
+        PricedDecisionIn(
+            event_ref="task:T10",
+            source_refs=["task:T10", "note:N10"],
+            client_id="CL01",
+            warehouse_id="WH01",
+            service_code="relabel",
+            clause_ref="§1.1",
+            matched_clause_count=1,
+            qty=1.0,
+            rate=25000.004,
+            charge=25000.004,
+            billable=True,
+            reason="billable",
+            decided_by="rules",
+            evidence=[Evidence(source="task_log.csv", id="T10", quote="RELABEL")],
+        ),
+        # Cross-ref duplicate (note:N10 already covered above) -> blocked
+        PricedDecisionIn(
+            event_ref="note:N10",
+            source_refs=["note:N10"],
+            client_id="CL01",
+            warehouse_id="WH01",
+            service_code="relabel",
+            clause_ref="§1.1",
+            matched_clause_count=1,
+            qty=1.0,
+            rate=1200.0,
+            charge=1200.0,
+            billable=True,
+            reason="billable",
+            decided_by="rules",
+            evidence=[Evidence(source="supervisor_notes.csv", id="N10", quote="relabel")],
+        ),
+        # Missing primary evidence -> synthetic fallback citation and routed to analyst
+        PricedDecisionIn(
+            event_ref="task:T11",
+            source_refs=["task:T11"],
+            client_id="CL01",
+            warehouse_id="WH01",
+            service_code="restack",
+            clause_ref="§2.1",
+            matched_clause_count=1,
+            qty=1.0,
+            rate=1500.0,
+            charge=1500.0,
+            billable=True,
+            reason="needs verification",
+            decided_by="agent",
+            evidence=[],
+        ),
+        # Missing required citation field -> skipped cleanly
+        PricedDecisionIn(
+            event_ref="task:T12",
+            source_refs=["task:T12"],
+            client_id="CL01",
+            warehouse_id="WH01",
+            service_code="",
+            clause_ref="§1.1",
+            matched_clause_count=1,
+            qty=1.0,
+            rate=500.0,
+            charge=500.0,
+            billable=True,
+            reason="billable",
+            decided_by="rules",
+            evidence=[Evidence(source="task_log.csv", id="T12", quote="x")],
+        ),
+    ]
+    ctx = make_context(dry_run=True, outbox_dir=tmp_path / "outbox")
+    out = RouteAndReport().run(RouteReportInput(decisions=decisions), ctx).output
+
+    by_ref = {ln.event_ref: ln for ln in out.lines}
+    assert set(by_ref) == {"task:T10", "task:T11"}
+    assert by_ref["task:T10"].route == "auto_added"
+    assert by_ref["task:T10"].charge == 25000.0
+    assert by_ref["task:T11"].route == "analyst"
+    assert len(by_ref["task:T11"].evidence) == 1
+    assert by_ref["task:T11"].evidence[0].source == "agent"

@@ -1,13 +1,14 @@
 """route_and_report: apply auto-add limits, route exceptions, and report recovered revenue.
 
 Stages 5 and 6 of the 3PL billing pipeline:
-  - Routes each billable line with charge <= auto_add_limit_inr (25,000 INR) and
-    matched_clause_count == 1 to `auto_added`; routes all other billable lines
-    to `analyst` (exception queue, not an approval step).
-  - Enforces zero duplicate source_refs across emitted lines.
-  - Writes kpi.recovered_revenue_by_client and kpi.recovered_revenue_by_clause.
-  - Writes draft invoice lines, analyst exception queue, and revenue report
-    through ctx.outbox (planned in dry run, written in live run).
+- Routes each billable line with rounded charge <= auto_add_limit_inr (25,000 INR),
+  matched_clause_count == 1, and primary evidence to `auto_added`; routes all other
+  billable lines to `analyst` (exception queue, not an approval step).
+- Enforces zero duplicate event_ref / source_refs across emitted lines.
+- Guarantees every emitted line carries non-empty citations and evidence.
+- Writes kpi.recovered_revenue_by_client and kpi.recovered_revenue_by_clause.
+- Writes draft invoice lines, analyst exception queue, and revenue report
+  through ctx.outbox (planned in dry run, written in live run).
 """
 
 from __future__ import annotations
@@ -103,27 +104,65 @@ class RouteAndReport(Block[RouteReportInput, RouteReportOutput]):
         analyst_count = 0
 
         for d in inputs.decisions:
-            if not d.billable or d.charge <= 0 or not d.clause_ref:
+            event_ref = d.event_ref.strip()
+            clause_ref = d.clause_ref.strip()
+            client_id = d.client_id.strip()
+            service_code = d.service_code.strip()
+            rounded_charge = round(d.charge, 2)
+
+            if not d.billable or rounded_charge <= 0:
                 continue
-            refs = d.source_refs or [d.event_ref]
-            if any(ref in seen_refs for ref in refs):
-                ctx.note(f"blocked duplicate billing for {d.event_ref}")
+            if not event_ref or not clause_ref or not client_id or not service_code:
+                ctx.note(
+                    f"skipped billable item missing citation fields: "
+                    f"event_ref={event_ref!r}, clause_ref={clause_ref!r}"
+                )
+                continue
+
+            refs = {
+                event_ref,
+                *(ref.strip() for ref in d.source_refs if ref and ref.strip()),
+            }
+            if refs & seen_refs:
+                ctx.note(f"blocked duplicate billing for {event_ref}")
+                ctx.decide(
+                    event_ref,
+                    "blocked_duplicate",
+                    f"overlapping reference in {sorted(refs & seen_refs)}",
+                )
                 continue
             seen_refs.update(refs)
 
+            has_primary_evidence = len(d.evidence) > 0
+            evidence = (
+                list(d.evidence)
+                if has_primary_evidence
+                else [
+                    Evidence(
+                        source=d.decided_by.strip() or "adjudicator",
+                        id=event_ref,
+                        quote=d.reason.strip() or None,
+                    )
+                ]
+            )
+
             route: Literal["auto_added", "analyst"] = (
                 "auto_added"
-                if (d.charge <= limit and d.matched_clause_count == 1)
+                if (
+                    rounded_charge <= limit
+                    and d.matched_clause_count == 1
+                    and has_primary_evidence
+                )
                 else "analyst"
             )
             line = InvoiceLineResult(
-                event_ref=d.event_ref,
-                client_id=d.client_id,
-                service_code=d.service_code,
-                clause_ref=d.clause_ref,
-                charge=round(d.charge, 2),
+                event_ref=event_ref,
+                client_id=client_id,
+                service_code=service_code,
+                clause_ref=clause_ref,
+                charge=rounded_charge,
                 route=route,
-                evidence=d.evidence,
+                evidence=evidence,
             )
             lines.append(line)
 
@@ -134,12 +173,16 @@ class RouteAndReport(Block[RouteReportInput, RouteReportOutput]):
                 analyst_count += 1
                 analyst_inr += line.charge
 
-            by_client[d.client_id] += line.charge
-            by_clause[f"{d.client_id}:{d.clause_ref}"] += line.charge
+            by_client[client_id] += line.charge
+            by_clause[f"{client_id}:{clause_ref}"] += line.charge
             ctx.decide(
                 line.event_ref,
                 route,
-                f"charge={line.charge:.2f} {settings.currency} (limit={limit:.0f}, clauses={d.matched_clause_count})",
+                (
+                    f"charge={line.charge:.2f} {settings.currency} "
+                    f"(limit={limit:.0f}, clauses={d.matched_clause_count}, "
+                    f"evidence={len(evidence)})"
+                ),
             )
 
         client_rows: list[dict[str, Any]] = [
