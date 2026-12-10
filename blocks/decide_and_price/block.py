@@ -31,7 +31,7 @@ DEFAULT_SOURCE_FILES: dict[str, str] = {
     "storage": "storage.csv",
     "note": "supervisor_notes.csv",
 }
-ENTITY_ID_RE = re.compile(r"\b(?:PAL|P)[A-Z0-9_]*\d+\b")
+ENTITY_ID_RE = re.compile(r"\b(?:PAL|P|TRL|TR)[A-Z0-9_]*\d+\b")
 
 
 class CandidateIn(BaseModel):
@@ -193,6 +193,7 @@ def _matching_rules(
         fam_hits.sort(
             key=lambda r: (
                 r.effective_from,
+                r.warehouse_id != "ALL",
                 r.replaces_clause is not None,
                 r.clause_ref,
             )
@@ -217,15 +218,17 @@ def _is_already_billed(
 ) -> bool:
     if any(ref in already_billed for ref in all_refs):
         return True
+    entity_id = c.pallet_id or c.trailer_id
     return bool(
-        c.pallet_id
+        entity_id
         and billed_pallet_services is not None
-        and (c.pallet_id, c.service_code) in billed_pallet_services
+        and (entity_id, c.service_code) in billed_pallet_services
     )
 
 
 def _merge_key(c: CandidateIn) -> tuple[str, str, str, str, str]:
-    return (c.client_id, c.warehouse_id, c.pallet_id, c.service_code, c.event_date)
+    entity_id = c.pallet_id or c.trailer_id
+    return (c.client_id, c.warehouse_id, entity_id, c.service_code, c.event_date)
 
 
 class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
@@ -244,6 +247,16 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         # 1. Existing billed source_refs from DuckDB (+ (entity_id, service_code) from billed notes)
         already_billed, billed_pallet_services = self._load_billed_index(
             ctx, existing_tables, all_candidates
+        )
+
+        # 1b. Resolve client_id -> contract_file path from clean.clients or graph_data
+        contract_files = self._load_contract_files(
+            ctx, existing_tables, inputs.graph_data
+        )
+
+        # 1b. Resolve client_id -> contract_file path from clean.clients or graph_data
+        contract_files = self._load_contract_files(
+            ctx, existing_tables, inputs.graph_data
         )
 
         # 2. Index warehouse fault notices by pallet_id and trailer_id
@@ -345,6 +358,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                         faults,
                         already_billed,
                         billed_pallet_services,
+                        contract_files,
                         settings,
                         ctx,
                     )
@@ -362,6 +376,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                     faults,
                     already_billed,
                     billed_pallet_services,
+                    contract_files,
                     settings,
                 )
 
@@ -391,6 +406,29 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         )
 
     @staticmethod
+    def _load_contract_files(
+        ctx: BlockContext,
+        existing_tables: set[str],
+        graph_data: dict[str, Any],
+    ) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        for node in graph_data.get("nodes", []):
+            if node.get("type") == "client":
+                cid = str(node.get("id") or "")
+                cfile = str((node.get("props") or {}).get("contract_file") or "")
+                if cid and cfile:
+                    mapping[cid] = cfile
+        if "clean.clients" in existing_tables:
+            for r in ctx.store.query(
+                "SELECT client_id, contract_file FROM clean.clients"
+            ):
+                cid = str(r.get("client_id") or "")
+                cfile = str(r.get("contract_file") or "")
+                if cid and cfile:
+                    mapping.setdefault(cid, cfile)
+        return mapping
+
+    @staticmethod
     def _load_billed_index(
         ctx: BlockContext,
         existing_tables: set[str],
@@ -409,7 +447,11 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         }
         billed_pallet_services: set[tuple[str, str]] = set()
         if billed_service_by_note and "clean.supervisor_notes" in existing_tables:
-            known_entity_ids = {c.pallet_id for c in all_candidates if c.pallet_id}
+            known_entity_ids = {
+                c.pallet_id or c.trailer_id
+                for c in all_candidates
+                if (c.pallet_id or c.trailer_id)
+            }
             note_rows = ctx.store.query(
                 "SELECT note_id, text FROM clean.supervisor_notes"
             )
@@ -441,10 +483,11 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
             candidates, key=lambda c: (c.source_type == "note", c.event_ref)
         )
         for c in ordered:
-            if c.source_type != "note" and c.pallet_id:
+            entity_id = c.pallet_id or c.trailer_id
+            if c.source_type != "note" and entity_id:
                 by_task_key[_merge_key(c)] = len(groups)
                 groups.append((c, [], []))
-            elif c.source_type == "note" and c.pallet_id:
+            elif c.source_type == "note" and entity_id:
                 key = _merge_key(c)
                 if key in by_task_key:
                     idx = by_task_key[key]
@@ -540,12 +583,16 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         qty: float,
         decided_by: Literal["rules", "agent"],
         contracts_folder: str,
+        contract_files: dict[str, str] | None = None,
     ) -> PricedDecision:
         charge = _compute_charge(qty, chosen)
+        contract_src = (
+            contract_files.get(c.client_id) if contract_files else None
+        ) or f"{contracts_folder}/{c.client_id}.md"
         full_ev = [
             *ev,
             Evidence(
-                source=f"{contracts_folder}/{c.client_id}.md",
+                source=contract_src,
                 id=chosen.clause_ref,
                 quote=chosen.quote or None,
             ),
@@ -576,6 +623,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         faults: list[FaultNoticeIn],
         already_billed: set[str],
         billed_pallet_services: set[tuple[str, str]] | None,
+        contract_files: dict[str, str],
         settings: DecidePriceSettings,
     ) -> PricedDecision:
         ev = self._base_evidence(c, extra_ev, settings.source_files)
@@ -607,6 +655,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
             qty=c.qty,
             decided_by="rules",
             contracts_folder=settings.contracts_folder,
+            contract_files=contract_files,
         )
 
     @staticmethod
@@ -705,6 +754,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         faults: list[FaultNoticeIn],
         already_billed: set[str],
         billed_pallet_services: set[tuple[str, str]],
+        contract_files: dict[str, str],
         settings: DecidePriceSettings,
         ctx: BlockContext,
     ) -> PricedDecision | None:
@@ -735,6 +785,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                 faults,
                 already_billed,
                 billed_pallet_services,
+                contract_files,
                 settings,
             )
 
@@ -765,6 +816,7 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
                 faults,
                 already_billed,
                 billed_pallet_services,
+                contract_files,
                 settings,
             )
         qty = c.qty if c.qty > 0 else run.answer.qty
@@ -777,4 +829,5 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
             qty=qty,
             decided_by="agent",
             contracts_folder=settings.contracts_folder,
+            contract_files=contract_files,
         )

@@ -11,6 +11,7 @@ Reusable graph builder across use cases:
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,7 +20,7 @@ from contract.block import Block, BlockContext, BlockResult
 from contract.store import StoreError
 
 CLAUSE_RE = re.compile(r"§\d+\.\d+")
-WAREHOUSE_FALLBACK_RE = re.compile(r"\bW(?:H)?\d{2}\b")
+WAREHOUSE_FALLBACK_RE = re.compile(r"\bW(?:H)?\d+\b")
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 TABLE_NAME_RE = re.compile(r"^(raw|clean|kpi)\.[a-z_][a-z0-9_]*$")
 MONEY_RE = re.compile(
@@ -138,9 +139,11 @@ def _is_exclusion_clause(clean_text: str) -> bool:
         phrase in lower
         for phrase in (
             "included in",
+            "covered by",
             "not billed",
             "not charged",
             "no separate charge",
+            "no additional charge",
             "excluded from invoicing",
             "excluded from separate billing",
         )
@@ -230,17 +233,38 @@ class BuildKnowledgeGraph(Block[BuildKnowledgeGraphInput, BuildKnowledgeGraphOut
                     add_edge(cid, wid, "operates_in")
 
         # Extract clause -> service / warehouse / revision links from contract markdown documents
-        try:
-            docs = ctx.store.documents(settings.contracts_folder)
-        except StoreError as exc:
-            ctx.note(f"contracts folder unavailable ({exc}); skipping clause edges")
-            docs = []
+        docs_by_folder: dict[str, dict[str, dict[str, Any]]] = {}
+        folders = {settings.contracts_folder}
+        for c in inputs.clients:
+            if c.contract_file:
+                parent = str(Path(c.contract_file).parent)
+                if parent not in ("", "."):
+                    folders.add(parent)
+        for folder in sorted(folders):
+            try:
+                docs_by_folder[folder] = {
+                    d["id"]: d for d in ctx.store.documents(folder)
+                }
+            except StoreError as exc:
+                ctx.note(f"contracts folder unavailable ({exc}); skipping clause edges")
+                docs_by_folder[folder] = {}
 
         pending_revisions: list[tuple[str, str]] = []
-        for doc in docs:
-            cid = doc["id"]
+        for c in inputs.clients:
+            cid = c.client_id
             ctr_id = f"CTR:{cid}"
-            if ctr_id not in seen_nodes:
+            contract_path = Path(c.contract_file) if c.contract_file else None
+            folder = (
+                str(contract_path.parent)
+                if contract_path and str(contract_path.parent) not in ("", ".")
+                else settings.contracts_folder
+            )
+            doc = docs_by_folder.get(folder, {}).get(cid)
+            if doc is None and contract_path is not None:
+                doc = docs_by_folder.get(folder, {}).get(contract_path.stem)
+            if doc is None:
+                doc = docs_by_folder.get(settings.contracts_folder, {}).get(cid)
+            if doc is None:
                 continue
             for cref, raw_chunk in _split_clause_chunks(doc["text"]):
                 clean = raw_chunk.replace("**", "").replace("`", "")
