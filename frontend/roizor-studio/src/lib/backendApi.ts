@@ -143,6 +143,7 @@ export function useBackendRuns(): BackendRunSummary[] {
       return () => listeners.delete(l);
     },
     getBackendRuns,
+    getBackendRuns,
   );
 }
 
@@ -152,6 +153,7 @@ export function useLiveRun(): LiveRunResponse | null {
       listeners.add(l);
       return () => listeners.delete(l);
     },
+    getLatestLiveRun,
     getLatestLiveRun,
   );
 }
