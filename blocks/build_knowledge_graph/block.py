@@ -101,7 +101,7 @@ def _split_clause_chunks(text: str) -> list[tuple[str, str]]:
         if not m:
             i += 1
             continue
-        if stripped.startswith("|") or stripped.startswith("- "):
+        if stripped.startswith(("|", "- ")):
             chunks.append((m.group(0), line))
             i += 1
             continue
