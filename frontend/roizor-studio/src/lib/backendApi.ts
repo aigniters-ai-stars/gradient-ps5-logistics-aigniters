@@ -71,16 +71,48 @@ export type LiveRunResponse = {
   logs: string[];
 };
 
-let latestLiveRun: LiveRunResponse | null = null;
+const LIVE_STORAGE_KEY = "roizor-live-run";
+
+function readCachedRun(): LiveRunResponse | null {
+  try {
+    const raw = sessionStorage.getItem(LIVE_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as LiveRunResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+let latestLiveRun: LiveRunResponse | null = readCachedRun();
 const listeners = new Set<() => void>();
 
 export function setLatestLiveRun(run: LiveRunResponse | null): void {
   latestLiveRun = run;
+  try {
+    if (run) sessionStorage.setItem(LIVE_STORAGE_KEY, JSON.stringify(run));
+    else sessionStorage.removeItem(LIVE_STORAGE_KEY);
+  } catch {
+    // ignore storage quota errors
+  }
   listeners.forEach((l) => l());
 }
 
 export function getLatestLiveRun(): LiveRunResponse | null {
   return latestLiveRun;
+}
+
+export async function fetchLatestLiveRun(): Promise<LiveRunResponse | null> {
+  try {
+    const resp = await fetch("/api/latest");
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { last_execute?: LiveRunResponse | null };
+    if (data?.last_execute) {
+      setLatestLiveRun(data.last_execute);
+      return data.last_execute;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function useLiveRun(): LiveRunResponse | null {

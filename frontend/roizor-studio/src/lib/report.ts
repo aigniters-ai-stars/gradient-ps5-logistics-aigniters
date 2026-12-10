@@ -57,14 +57,14 @@ function baseOf(name: string, unit: Unit) {
   }
 }
 
-export function fmtValue(v: number, unit: Unit, name = "") {
+export function fmtValue(v: number, unit: Unit, name = "", moneySym = "£") {
   switch (unit) {
     case "pct":
       return /vs |uplift/i.test(name) ? `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} pts` : `${v.toFixed(1)}%`;
     case "ratio":
       return `${v.toFixed(2)}×`;
     case "money":
-      return v >= 1e6 ? `£${(v / 1e6).toFixed(2)}M` : v >= 1e4 ? `£${(v / 1e3).toFixed(1)}K` : `£${new Intl.NumberFormat("en").format(Math.round(v))}`;
+      return v >= 1e6 ? `${moneySym}${(v / 1e6).toFixed(2)}M` : v >= 1e4 ? `${moneySym}${(v / 1e3).toFixed(1)}K` : `${moneySym}${new Intl.NumberFormat("en").format(Math.round(v))}`;
     case "days":
       return `${v.toFixed(1)} days`;
     case "weeks":
@@ -88,7 +88,7 @@ export type KpiFigure = FlowKpi & {
   labels: string[];
 };
 
-function figureOf(k: FlowKpi, period: Period): KpiFigure {
+function figureOf(k: FlowKpi, period: Period, moneySym = "£"): KpiFigure {
   const unit = unitOf(k.name);
   const n = periodPoints[period];
   const base = baseOf(k.name, unit);
@@ -105,7 +105,7 @@ function figureOf(k: FlowKpi, period: Period): KpiFigure {
   return {
     ...k,
     unit,
-    value: fmtValue(now, unit, k.name),
+    value: fmtValue(now, unit, k.name, moneySym),
     delta,
     direction: up ? "up" : "down",
     lowerIsBetter: lowerIsBetter(k.name),
@@ -232,7 +232,8 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
   const area = areaOf(spec.area);
   const kind = kindOf(spec.kind);
   const subjects = (area?.subjectAreas ?? []).filter((s) => spec.subjects.includes(s.id));
-  const kpis = kpisOf(spec).slice(0, 4).map((k) => figureOf(k, period));
+  const sym = spec.area === "logistics-billing" ? "₹" : "£";
+  const kpis = kpisOf(spec).slice(0, 4).map((k) => figureOf(k, period, sym));
   const by = list(spec.values.breakdowns).length ? list(spec.values.breakdowns) : (area?.breakdowns ?? ["week"]);
   const breakdowns = kpis[0] ? by.filter((b) => b !== "week").slice(0, 2).map((b) => breakdownOf(b, kpis[0], period)) : [];
   const sources = sourcesOf(graph);

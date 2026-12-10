@@ -27,6 +27,7 @@ USECASE_PATH = ROOT / "usecase" / "usecase.yaml"
 RUNS_DIR = ROOT / "runs"
 MAX_BODY_BYTES = 65_536
 _RUN_LOCK = threading.Lock()
+_LAST_EXECUTE_CACHE: dict[str, Any] | None = None
 
 
 def discover_datasets(root: Path = ROOT) -> list[str]:
@@ -198,7 +199,7 @@ def execute_pipeline(payload: dict[str, Any], root: Path = ROOT) -> dict[str, An
         }
 
     rec = run_res.record
-    return {
+    payload_out: dict[str, Any] = {
         "run_id": rec.run_id,
         "status": rec.status,
         "dry_run": rec.dry_run,
@@ -224,6 +225,73 @@ def execute_pipeline(payload: dict[str, Any], root: Path = ROOT) -> dict[str, An
         "score": score_payload,
         "logs": logs,
     }
+    global _LAST_EXECUTE_CACHE
+    _LAST_EXECUTE_CACHE = payload_out
+    return payload_out
+
+
+def _snapshot_from_disk(root: Path) -> dict[str, Any] | None:
+    res_path = root / "research" / "results.json"
+    runs = list_run_records(root / "runs", limit=1)
+    if not res_path.is_file() or not runs:
+        return None
+    try:
+        from contract.scoring import as_dicts, load_results
+
+        latest_run = runs[0]
+        raw_dir = str(latest_run.get("data_dir") or "data/out")
+        data_dir = Path(raw_dir) if Path(raw_dir).is_absolute() else (root / raw_dir)
+        results = load_results(res_path)
+        all_lines = as_dicts(results.records.get("lines", []))
+        auto_lines = [ln for ln in all_lines if ln.get("route") == "auto_added"]
+        analyst_lines = [ln for ln in all_lines if ln.get("route") == "analyst"]
+        by_client: dict[str, float] = {}
+        by_clause: dict[str, float] = {}
+        for ln in all_lines:
+            cid = str(ln.get("client_id") or "")
+            cref = str(ln.get("clause_ref") or "")
+            chg = float(ln.get("charge") or 0.0)
+            by_client[cid] = round(by_client.get(cid, 0.0) + chg, 2)
+            by_clause[f"{cid}:{cref}"] = round(
+                by_clause.get(f"{cid}:{cref}", 0.0) + chg, 2
+            )
+        auto_inr = round(sum(float(ln.get("charge") or 0.0) for ln in auto_lines), 2)
+        analyst_inr = round(
+            sum(float(ln.get("charge") or 0.0) for ln in analyst_lines), 2
+        )
+        score_payload: dict[str, Any] | None = None
+        if data_dir.is_dir() and key_path(data_dir).exists():
+            sc = score_statement5(data_dir.name, results, load_key(data_dir))
+            score_payload = asdict(sc)
+            score_payload["passed"] = sc.passed
+        return {
+            "run_id": latest_run.get("run_id", ""),
+            "status": latest_run.get("status", "ok"),
+            "dry_run": bool(latest_run.get("dry_run", True)),
+            "model": latest_run.get("model", "offline"),
+            "data_dir": str(data_dir.relative_to(root.resolve()))
+            if data_dir.resolve().is_relative_to(root.resolve())
+            else data_dir.name,
+            "total_model_calls": latest_run.get("total_model_calls", 0),
+            "total_cost_usd": latest_run.get("total_cost_usd", 0.0),
+            "runtime_s": results.runtime_s,
+            "steps": latest_run.get("steps", []),
+            "route": {
+                "auto_added_count": len(auto_lines),
+                "analyst_count": len(analyst_lines),
+                "auto_added_inr": auto_inr,
+                "analyst_inr": analyst_inr,
+                "total_recovered_inr": round(auto_inr + analyst_inr, 2),
+                "by_client": by_client,
+                "by_clause": by_clause,
+                "analyst_sample": analyst_lines[:25],
+                "auto_sample": auto_lines[:25],
+            },
+            "score": score_payload,
+            "logs": [],
+        }
+    except Exception:
+        return None
 
 
 def latest_results_snapshot(root: Path = ROOT) -> dict[str, Any]:
@@ -231,6 +299,7 @@ def latest_results_snapshot(root: Path = ROOT) -> dict[str, Any]:
     res_path = root / "research" / "results.json"
     sc_path = root / "research" / "scorecard.md"
     exp_path = root / "research" / "experiments.json"
+    last_execute = _LAST_EXECUTE_CACHE or _snapshot_from_disk(root)
     return {
         "runs": list_run_records(root / "runs", limit=8),
         "has_results": res_path.is_file(),
@@ -242,6 +311,7 @@ def latest_results_snapshot(root: Path = ROOT) -> dict[str, Any]:
             if exp_path.is_file()
             else None
         ),
+        "last_execute": last_execute,
     }
 
 

@@ -8,7 +8,7 @@
  * Switch, Button, ChangeSummary, DecisionInbox): a header with the period and Export; KPI cards that are tabs and
  * pick what the one trend chart shows; the chart with Area or Bars and a comparison; then the top lists.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { kindOf } from "@/data/taxonomy";
-import { useLiveRun } from "@/lib/backendApi";
+import { fetchLatestLiveRun, useLiveRun } from "@/lib/backendApi";
 import type { FlowNode, Graph } from "@/lib/flow";
 import { AlertIcon, ArrowRightIcon, ChartColumnIcon, CircleCheckIcon, DownloadIcon, SendIcon, SparklesIcon, TrendingDownIcon, TrendingUpIcon, WorkflowIcon } from "@/lib/icons";
 import { periodLabel, reportOf, type Breakdown, type KpiFigure, type Period, type Report } from "@/lib/report";
@@ -98,6 +98,11 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
   const [focus, setFocus] = useState<string | null>(null);
   const [chart, setChart] = useState<"area" | "bars">("area");
   const liveRun = useLiveRun();
+  useEffect(() => {
+    if (spec.area === "logistics-billing" && !liveRun) {
+      void fetchLatestLiveRun();
+    }
+  }, [spec.area, liveRun]);
   const r = useMemo(() => reportOf(spec, graph, period, liveRun), [spec, graph, period, liveRun]);
   const kind = kindOf(spec.kind);
   const k = r.kpis.find((x) => x.id === focus) ?? r.kpis[0];
