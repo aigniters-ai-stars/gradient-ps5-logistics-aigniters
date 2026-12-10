@@ -1,6 +1,6 @@
 # Decision note: use `model` (without clause clutter) for supervisor notes, and route only ambiguous cases to the Agent
 
-Team: AIgniters  |  Vertical: Logistics (Statement 5 — 3PL Billing)  |  Date: 2026-12-07
+Team: AIgniters  |  Vertical: Logistics (Statement 5 — 3PL Billing)  |  Date: 2026-12-10
 
 ## Question
 
@@ -45,6 +45,17 @@ How should we find billable extra work in free-text warehouse supervisor notes (
 | Double-billed / re-billed (`0`) | 0 / 0 | **0 / 0** | **0 / 0** |
 | Model calls / Cost / Runtime | 0 / $0.0000 / 12.8s | 26 / **$0.1402** / **96.6s** | 20 / $0.2081 / 105.3s |
 
+### Fresh-Seed & Cross-Team Verification (`make eval`, 2026-12-10 7-Block Pipeline)
+
+| Dataset / Seed | Planted Value (INR) | Total Recovery | Auto Recovery | Auto Accuracy | Non-Billable | Dbl / Re-bill | Tagged Cases | Result |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| `data/out` (`seed 42`) | 2,861,130.00 | **100.0%** | 79.9% | **100.0%** | 0.00% | 0 / 0 | min 84/84, biz 57/57, fault 40/40, dup 26/26, rev 251/251, inj 11/11 | **PASS** |
+| Fresh `seed 101` | 2,827,705.00 | **100.0%** | 79.7% | **100.0%** | 0.00% | 0 / 0 | min 81/81, biz 59/59, fault 40/40, dup 26/26, rev 244/244, inj 11/11 | **PASS** |
+| Fresh `seed 2026` | 2,991,330.00 | **100.0%** | 80.8% | **100.0%** | 0.00% | 0 / 0 | min 81/81, biz 60/60, fault 40/40, dup 26/26, rev 227/227, inj 11/11 | **PASS** |
+| `data-LogiNex` (`seed 123`) | 2,599,392.00 | 93.0% | 71.4% | 91.8% | 0.00% | 0 / 0 | 400/400 events & INR charges matched (32 key-vs-schema `clause_ref` diffs) | *See note* |
+
+*Note on `data-LogiNex` (`seed 123`):* Our pipeline detects all **400/400** billable events with exact INR charges (`0` double-billed, `0.00%` non-billable). All 32 scored mismatches are active revised clauses where our output cites the revision clause number in force (e.g. `§90.2`) per `data/SCHEMA.md` §190 ("the clause whose rate is in force at the event start... is `clause_ref`"), whereas LogiNex's `_key/answer_key.json` retains the original pre-revision base clause number (e.g. `§7.2`).
+
 ## Decision
 
 Choose **`model`** (`note_method: model`) as the default for `classify_supervisor_notes`, paired with deterministic rule adjudication in `decide_and_price` and the tool-using `Agent` loop on injection/ambiguous cases:
@@ -60,7 +71,8 @@ Choose **`model`** (`note_method: model`) as the default for `classify_superviso
 - **LLM misinterpreting floor shorthand (`94.2%` -> `100.0%`):** In our first live run, `gpt-6.2-sol` marked `"needed relabeling"` and `"needed shrink_wrap ... film missing"` as `billable_work=false` (thinking "needed" meant unperformed or missing-film = warehouse fault). Clarifying 3PL floor shorthand and explicit warehouse-fault criteria lifted recovery from `94.2%` to `100.0%`.
 - **Agent latency/cost bottleneck (`358s / $0.43` -> `108s / $0.14`):** Step tracing (`runs/*.json`) revealed `decide_and_price` spent `287.25s` and `110` model calls running the multi-step Agent on 20 unambiguous warehouse-fault notices. Skipping the Agent on clear single-clause fault notices (`skip_clear_faults_in_agent=true`) cut total calls by **78%**, cost by **68%**, and runtime by **70%**.
 
-## Open questions
+## Resolved Checks & Future Optimization
 
-- Does `load_logistics_kpi` (`~13s` writing `20,000` dock rows and `7,500` storage rows row-by-row) get significantly faster (`< 3s`) by computing dock durations directly in DuckDB SQL?
-- How does `make eval` perform on a second team's fresh unseen data folder at mid-point?
+- **Second-team dataset verification (resolved):** Evaluated against `data-LogiNex` (`seed 123`): 400/400 billable events and INR charges matched (`0` non-billable, `0` double-billed), with the only scoring difference traced to LogiNex's pre-revision `clause_ref` convention.
+- **ROIzor Studio end-to-end integration (resolved):** Wired [`demo/server.py`](../demo/server.py) (`POST /api/run`, `GET /api/latest`) to [`frontend/roizor-studio`](../frontend/roizor-studio) with topological step execution, live INR KPI/breakdown telemetry, and persisted run history.
+- **Future runtime optimization:** `load_logistics_kpi` currently processes ~20,000 dock rows and ~7,500 storage rows in Python (`~13s`); vectorizing dock business-hours intervals directly in DuckDB SQL would cut end-to-end offline runtime further without changing output semantics.
