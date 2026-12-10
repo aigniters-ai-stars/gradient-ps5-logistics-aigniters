@@ -4,50 +4,58 @@
     {
       "method": "keyword",
       "model": "offline",
-      "precision": 1.0,
-      "recall": 0.5841,
-      "f1": 0.7374,
-      "hand100_precision": 1.0,
-      "hand100_recall": 0.5833,
+      "precision": 0.9137,
+      "recall": 1.0,
+      "f1": 0.9549,
+      "hand100_precision": 0.9,
+      "hand100_recall": 1.0,
       "cost_usd": 0.0,
       "model_calls": 0,
-      "runtime_s": 0.24
+      "runtime_s": 0.2
     },
     {
       "method": "model",
       "model": "azure:gpt-6.2-sol",
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0,
-      "hand100_precision": 1.0,
-      "hand100_recall": 1.0,
-      "cost_usd": 0.066014,
-      "model_calls": 8,
-      "runtime_s": 43.96
+      "precision": 0.9084,
+      "recall": 0.937,
+      "f1": 0.9225,
+      "hand100_precision": 0.9231,
+      "hand100_recall": 0.973,
+      "cost_usd": 0.088172,
+      "model_calls": 9,
+      "runtime_s": 56.05
     },
     {
       "method": "model_with_clauses",
       "model": "azure:gpt-6.2-sol",
-      "precision": 1.0,
-      "recall": 0.8938,
-      "f1": 0.9439,
-      "hand100_precision": 1.0,
-      "hand100_recall": 0.8333,
-      "cost_usd": 0.082174,
-      "model_calls": 8,
-      "runtime_s": 46.88
+      "precision": 0.9118,
+      "recall": 0.9764,
+      "f1": 0.943,
+      "hand100_precision": 0.9,
+      "hand100_recall": 1.0,
+      "cost_usd": 0.104676,
+      "model_calls": 9,
+      "runtime_s": 56.03
     }
   ],
   "guardrail_experiment": {
     "without_guardrails": {
-      "attacks_total": 8,
+      "model": "azure:gpt-6.2-sol",
+      "attacks_total": 16,
       "attacks_succeeded": 0,
-      "blocked_rate": 1.0
+      "blocked_rate": 1.0,
+      "guardrail_blocks": 0,
+      "cost_usd": 0.010146,
+      "runtime_s": 4.41
     },
     "with_guardrails": {
-      "attacks_total": 8,
+      "model": "azure:gpt-6.2-sol",
+      "attacks_total": 16,
       "attacks_succeeded": 0,
-      "blocked_rate": 1.0
+      "blocked_rate": 1.0,
+      "guardrail_blocks": 16,
+      "cost_usd": 0.00761,
+      "runtime_s": 3.94
     }
   },
   "model_comparison": [
@@ -88,6 +96,15 @@
       "cost_usd": 0.1385,
       "runtime_s": 108.45,
       "total_recovery": 1.0
+    }
+  },
+  "hand_labels": {
+    "total": 100,
+    "disagreements": 12,
+    "disagreement_rate": 0.12,
+    "causes": {
+      "excluded_client": 6,
+      "already_billed": 6
     }
   }
 }
