@@ -145,6 +145,7 @@ def test_builds_clean_and_kpi_tables(
     if expected_docks:
         assert dock_kpi[0]["trailer_count"] == 1
         assert dock_kpi[0]["avg_dock_minutes"] == 840.0
+        assert dock_kpi[0]["avg_business_dock_minutes"] == 120.0
         assert dock_kpi[0]["after_hours_count"] == 0
 
     # Validate storage KPI values
@@ -206,3 +207,110 @@ def test_business_minutes(
     )
 
     assert actual == expected
+
+
+def _write_minimal_dataset(
+    tmp_path: Path,
+    *,
+    task_row: str = "T0000001,WH01,CL01,2026-10-15T10:00:00,relabel,P000001,15,OP01",
+    dock_row: str = "D000001,TR00001,CL01,WH01,2026-10-02T10:00:00+05:30,D01,2026-10-02T10:05:00+05:30,2026-10-02T12:00:00+05:30",
+    storage_row: str = "P000001,CL01,WH01,2026-11-20,2026-11-25",
+    include_meta: bool = False,
+) -> None:
+    (tmp_path / "contracts").mkdir(exist_ok=True)
+    (tmp_path / "contracts" / "CL01.md").write_text(
+        "# CL01\n| §1.1 | WH01 | `relabel` | per pallet | 200.00 | 0 | 0.00 | ok |\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "clients.csv").write_text(
+        "client_id,name,contract_file\nCL01,Acme,contracts/CL01.md\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "warehouses.csv").write_text(
+        "warehouse_id,tz,open_time,close_time,holidays\n"
+        "WH01,Asia/Kolkata,08:00,20:00,2026-10-02\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "task_log.csv").write_text(
+        "task_id,warehouse_id,client_id,ts,task_code,pallet_id,labour_minutes,operator_id\n"
+        + (task_row + "\n" if task_row else ""),
+        encoding="utf-8",
+    )
+    (tmp_path / "dock_events.csv").write_text(
+        "dock_event_id,trailer_id,client_id,warehouse_id,arrived_at,door,unload_start,unload_end\n"
+        + (dock_row + "\n" if dock_row else ""),
+        encoding="utf-8",
+    )
+    (tmp_path / "storage.csv").write_text(
+        "pallet_id,client_id,warehouse_id,received_at,shipped_at\n"
+        + (storage_row + "\n" if storage_row else ""),
+        encoding="utf-8",
+    )
+    (tmp_path / "supervisor_notes.csv").write_text(
+        "note_id,ts,warehouse_id,author,text\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "invoice_lines.csv").write_text(
+        "invoice_line_id,client_id,period,service_code,qty,rate,amount,source_ref\n",
+        encoding="utf-8",
+    )
+    if include_meta:
+        (tmp_path / "meta.json").write_text(
+            '{"statement": 5, "as_of_date": "2026-12-05", "params": {"auto_add_limit_inr": 30000}}',
+            encoding="utf-8",
+        )
+
+
+def test_settings_fallback_holiday_dock_and_shipped_pallet(tmp_path: Path) -> None:
+    _write_minimal_dataset(tmp_path, include_meta=False)
+    store = Store(dry_run=True)
+    store.load_dir(tmp_path)
+    ctx = make_context(
+        store=store,
+        settings={
+            "default_as_of_date": "2026-12-10",
+            "default_auto_add_limit_inr": 15000.0,
+        },
+    )
+    out = LoadLogisticsKpi().run(LoadLogisticsInput(), ctx).output
+
+    assert out.as_of_date == "2026-12-10"
+    assert out.auto_add_limit_inr == 15000.0
+
+    # Holiday arrival (2026-10-02) has 120 wall minutes, 0 business minutes, and is flagged after-hours
+    dock = store.query(
+        "SELECT total_dock_minutes, business_dock_minutes, arrived_in_business_hours FROM clean.dock_events"
+    )[0]
+    assert dock["total_dock_minutes"] == 120.0
+    assert dock["business_dock_minutes"] == 0.0
+    assert dock["arrived_in_business_hours"] is False
+
+    # Shipped pallet uses shipped_at (2026-11-25 - 2026-11-20 = 5 days), not as_of_date
+    stor = store.query("SELECT storage_days, shipped_at FROM clean.storage")[0]
+    assert stor["storage_days"] == 5
+    assert stor["shipped_at"] == "2026-11-25"
+
+    # Naive timestamp in task_log stays on its date without shifting via UTC
+    task = store.query("SELECT task_date, task_code FROM clean.task_log")[0]
+    assert task["task_date"] == "2026-10-15"
+    assert task["task_code"] == "RELABEL"
+
+
+def test_unknown_warehouse_logs_warning_instead_of_dropping_or_crashing(
+    tmp_path: Path,
+) -> None:
+    _write_minimal_dataset(
+        tmp_path,
+        task_row="T0000001,WH99,CL01,2026-10-15T01:30:00+05:30,relabel,P000001,15,OP01",
+        dock_row="D000001,TR00001,CL01,WH99,2026-10-05T10:00:00+05:30,D01,2026-10-05T10:05:00+05:30,2026-10-05T11:00:00+05:30",
+        storage_row="P000001,CL01,WH99,2026-11-20,",
+    )
+    store = Store(dry_run=True)
+    store.load_dir(tmp_path)
+    ctx = make_context(store=store)
+    result = LoadLogisticsKpi().run(LoadLogisticsInput(), ctx)
+
+    assert result.output.row_counts["task_log"] == 1
+    assert result.output.row_counts["dock_events"] == 1
+    assert result.output.row_counts["storage"] == 1
+    assert any("WH99" in n for n in result.record.notes)

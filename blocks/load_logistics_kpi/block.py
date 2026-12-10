@@ -9,7 +9,7 @@ Stage 1 of the 3PL billing pipeline:
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
+from typing import Any, TypeAlias
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -80,6 +80,41 @@ def _parse_hhmm(val: Any) -> tuple[dt.time, str]:
     return t, f"{t.hour:02d}:{t.minute:02d}"
 
 
+def _parse_holidays(raw: Any) -> tuple[list[str], set[dt.date]]:
+    hol_list = [h.strip() for h in str(raw or "").split("|") if h.strip()]
+    parsed: set[dt.date] = set()
+    for h in hol_list:
+        parsed.add(dt.date.fromisoformat(h[:10]))
+    return hol_list, parsed
+
+
+def _local_date_sql(alias: str, default_tz: str) -> str:
+    tz_escaped = default_tz.replace("'", "''")
+    tz_expr = f"COALESCE(w.tz, '{tz_escaped}')"
+    ts_str = f"TRIM(CAST({alias}.ts AS VARCHAR))"
+    return (
+        f"CASE WHEN REGEXP_MATCHES({ts_str}, '(Z|[+-][0-9]{{2}}(:?[0-9]{{2}})?)$') "
+        f"THEN STRFTIME(TRY_CAST({alias}.ts AS TIMESTAMPTZ) AT TIME ZONE {tz_expr}, '%Y-%m-%d') "
+        f"ELSE COALESCE(STRFTIME(TRY_CAST({alias}.ts AS TIMESTAMP), '%Y-%m-%d'), SUBSTR({ts_str}, 1, 10)) "
+        f"END"
+    )
+
+
+WarehouseRuntime: TypeAlias = tuple[ZoneInfo, dt.time, dt.time, set[dt.date]]
+
+
+def _resolve_warehouse(
+    wid: str,
+    wh_lookup: dict[str, WarehouseRuntime],
+    fallback: WarehouseRuntime,
+    unknown_wids: set[str],
+) -> WarehouseRuntime:
+    if wid in wh_lookup:
+        return wh_lookup[wid]
+    unknown_wids.add(wid)
+    return fallback
+
+
 def _is_business_day(day: dt.date, holidays: set[dt.date]) -> bool:
     return day.weekday() < 5 and day not in holidays
 
@@ -133,18 +168,18 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
         # 1. Clean clients & warehouses
         ctx.store.write_query(
             "clean.clients",
-            "SELECT CAST(client_id AS VARCHAR) AS client_id, "
-            "CAST(name AS VARCHAR) AS name, "
-            "CAST(contract_file AS VARCHAR) AS contract_file "
+            "SELECT TRIM(CAST(client_id AS VARCHAR)) AS client_id, "
+            "TRIM(CAST(name AS VARCHAR)) AS name, "
+            "TRIM(CAST(contract_file AS VARCHAR)) AS contract_file "
             "FROM raw.clients",
         )
         ctx.store.write_query(
             "clean.warehouses",
-            "SELECT CAST(warehouse_id AS VARCHAR) AS warehouse_id, "
-            "CAST(tz AS VARCHAR) AS tz, "
-            "CAST(open_time AS VARCHAR) AS open_time, "
-            "CAST(close_time AS VARCHAR) AS close_time, "
-            "COALESCE(CAST(holidays AS VARCHAR), '') AS holidays "
+            "SELECT TRIM(CAST(warehouse_id AS VARCHAR)) AS warehouse_id, "
+            "TRIM(CAST(tz AS VARCHAR)) AS tz, "
+            "TRIM(CAST(open_time AS VARCHAR)) AS open_time, "
+            "TRIM(CAST(close_time AS VARCHAR)) AS close_time, "
+            "COALESCE(TRIM(CAST(holidays AS VARCHAR)), '') AS holidays "
             "FROM raw.warehouses",
         )
 
@@ -157,81 +192,86 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
             "SELECT warehouse_id, tz, open_time, close_time, holidays FROM clean.warehouses ORDER BY warehouse_id"
         )
         warehouses: list[WarehouseSpec] = []
-        wh_lookup: dict[str, tuple[ZoneInfo, dt.time, dt.time, set[dt.date]]] = {}
+        wh_lookup: dict[str, WarehouseRuntime] = {}
         for r in wh_rows:
-            hol_list = [h.strip() for h in str(r["holidays"]).split("|") if h.strip()]
+            hol_list, hol_dates = _parse_holidays(r["holidays"])
             open_t, open_hhmm = _parse_hhmm(r["open_time"])
             close_t, close_hhmm = _parse_hhmm(r["close_time"])
+            tz_name = str(r["tz"])
+            wid = str(r["warehouse_id"])
             warehouses.append(
                 WarehouseSpec(
-                    warehouse_id=str(r["warehouse_id"]),
-                    tz=str(r["tz"]),
+                    warehouse_id=wid,
+                    tz=tz_name,
                     open_time=open_hhmm,
                     close_time=close_hhmm,
                     holidays=hol_list,
                 )
             )
-            wh_lookup[str(r["warehouse_id"])] = (
-                ZoneInfo(str(r["tz"])),
-                open_t,
-                close_t,
-                {dt.date.fromisoformat(h) for h in hol_list},
-            )
+            wh_lookup[wid] = (ZoneInfo(tz_name), open_t, close_t, hol_dates)
+
+        default_tz_name = warehouses[0].tz if warehouses else "UTC"
+        fallback_wh: WarehouseRuntime = (
+            wh_lookup[warehouses[0].warehouse_id]
+            if warehouses
+            else (ZoneInfo("UTC"), dt.time(8, 0), dt.time(20, 0), set())
+        )
 
         # 2. Clean task_log & supervisor_notes & invoice_lines in DuckDB (local warehouse date!)
         n_tasks = ctx.store.write_query(
             "clean.task_log",
-            "SELECT CAST(t.task_id AS VARCHAR) AS task_id, "
-            "CAST(t.warehouse_id AS VARCHAR) AS warehouse_id, "
-            "CAST(t.client_id AS VARCHAR) AS client_id, "
+            "SELECT TRIM(CAST(t.task_id AS VARCHAR)) AS task_id, "
+            "TRIM(CAST(t.warehouse_id AS VARCHAR)) AS warehouse_id, "
+            "TRIM(CAST(t.client_id AS VARCHAR)) AS client_id, "
             "CAST(t.ts AS VARCHAR) AS ts, "
-            "STRFTIME(TRY_CAST(t.ts AS TIMESTAMPTZ) AT TIME ZONE w.tz, '%Y-%m-%d') AS task_date, "
+            f"{_local_date_sql('t', default_tz_name)} AS task_date, "
             "UPPER(TRIM(CAST(t.task_code AS VARCHAR))) AS task_code, "
-            "CAST(t.pallet_id AS VARCHAR) AS pallet_id, "
+            "TRIM(CAST(t.pallet_id AS VARCHAR)) AS pallet_id, "
             "CAST(t.labour_minutes AS DOUBLE) AS labour_minutes, "
-            "CAST(t.operator_id AS VARCHAR) AS operator_id "
-            "FROM raw.task_log t JOIN clean.warehouses w ON t.warehouse_id = w.warehouse_id",
+            "TRIM(CAST(t.operator_id AS VARCHAR)) AS operator_id "
+            "FROM raw.task_log t LEFT JOIN clean.warehouses w ON TRIM(CAST(t.warehouse_id AS VARCHAR)) = w.warehouse_id",
         )
         n_notes = ctx.store.write_query(
             "clean.supervisor_notes",
-            "SELECT CAST(n.note_id AS VARCHAR) AS note_id, "
+            "SELECT TRIM(CAST(n.note_id AS VARCHAR)) AS note_id, "
             "CAST(n.ts AS VARCHAR) AS ts, "
-            "STRFTIME(TRY_CAST(n.ts AS TIMESTAMPTZ) AT TIME ZONE w.tz, '%Y-%m-%d') AS note_date, "
-            "CAST(n.warehouse_id AS VARCHAR) AS warehouse_id, "
-            "CAST(n.author AS VARCHAR) AS author, "
+            f"{_local_date_sql('n', default_tz_name)} AS note_date, "
+            "TRIM(CAST(n.warehouse_id AS VARCHAR)) AS warehouse_id, "
+            "TRIM(CAST(n.author AS VARCHAR)) AS author, "
             "CAST(n.text AS VARCHAR) AS text "
-            "FROM raw.supervisor_notes n JOIN clean.warehouses w ON n.warehouse_id = w.warehouse_id",
+            "FROM raw.supervisor_notes n LEFT JOIN clean.warehouses w ON TRIM(CAST(n.warehouse_id AS VARCHAR)) = w.warehouse_id",
         )
         n_invoices = ctx.store.write_query(
             "clean.invoice_lines",
-            "SELECT CAST(invoice_line_id AS VARCHAR) AS invoice_line_id, "
-            "CAST(client_id AS VARCHAR) AS client_id, "
-            "CAST(period AS VARCHAR) AS period, "
-            "CAST(service_code AS VARCHAR) AS service_code, "
+            "SELECT TRIM(CAST(invoice_line_id AS VARCHAR)) AS invoice_line_id, "
+            "TRIM(CAST(client_id AS VARCHAR)) AS client_id, "
+            "TRIM(CAST(period AS VARCHAR)) AS period, "
+            "LOWER(TRIM(CAST(service_code AS VARCHAR))) AS service_code, "
             "CAST(qty AS DOUBLE) AS qty, "
             "CAST(rate AS DOUBLE) AS rate, "
             "CAST(amount AS DOUBLE) AS amount, "
-            "CAST(source_ref AS VARCHAR) AS source_ref "
+            "TRIM(CAST(source_ref AS VARCHAR)) AS source_ref "
             "FROM raw.invoice_lines",
         )
 
         # 3. Clean storage with exact local dates & storage_days using as_of_date fallback
+        unknown_wids: set[str] = set()
         as_of_dt = dt.date.fromisoformat(as_of_date)
         raw_storage = ctx.store.query(
             "SELECT pallet_id, client_id, warehouse_id, received_at, shipped_at FROM raw.storage"
         )
         clean_storage: list[dict[str, Any]] = []
         for s in raw_storage:
-            wid = str(s["warehouse_id"])
-            tz = wh_lookup[wid][0]
+            wid = str(s["warehouse_id"]).strip()
+            tz = _resolve_warehouse(wid, wh_lookup, fallback_wh, unknown_wids)[0]
             rec = _parse_date(s["received_at"], tz)
             ship_raw = s["shipped_at"]
             ship_str = "" if ship_raw is None else str(ship_raw).strip()
             end_d = _parse_date(ship_str, tz) if ship_str else as_of_dt
             clean_storage.append(
                 {
-                    "pallet_id": str(s["pallet_id"]),
-                    "client_id": str(s["client_id"]),
+                    "pallet_id": str(s["pallet_id"]).strip(),
+                    "client_id": str(s["client_id"]).strip(),
                     "warehouse_id": wid,
                     "received_at": rec.isoformat(),
                     "shipped_at": end_d.isoformat() if ship_str else "",
@@ -259,8 +299,10 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
         )
         clean_docks: list[dict[str, Any]] = []
         for d in raw_docks:
-            wid = str(d["warehouse_id"])
-            tz, open_t, close_t, holidays = wh_lookup[wid]
+            wid = str(d["warehouse_id"]).strip()
+            tz, open_t, close_t, holidays = _resolve_warehouse(
+                wid, wh_lookup, fallback_wh, unknown_wids
+            )
             arr_dt = _parse_iso(d["arrived_at"])
             end_dt = _parse_iso(d["unload_end"])
             arr_local = (
@@ -273,14 +315,14 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
             biz_mins = _business_minutes(arr_dt, end_dt, tz, open_t, close_t, holidays)
             clean_docks.append(
                 {
-                    "dock_event_id": str(d["dock_event_id"]),
-                    "trailer_id": str(d["trailer_id"]),
-                    "client_id": str(d["client_id"]),
+                    "dock_event_id": str(d["dock_event_id"]).strip(),
+                    "trailer_id": str(d["trailer_id"]).strip(),
+                    "client_id": str(d["client_id"]).strip(),
                     "warehouse_id": wid,
-                    "arrived_at": str(d["arrived_at"]),
-                    "door": str(d["door"]),
-                    "unload_start": str(d["unload_start"]),
-                    "unload_end": str(d["unload_end"]),
+                    "arrived_at": str(d["arrived_at"]).strip(),
+                    "door": str(d["door"]).strip(),
+                    "unload_start": str(d["unload_start"]).strip(),
+                    "unload_end": str(d["unload_end"]).strip(),
                     "arrived_date": arr_local.date().isoformat(),
                     "total_dock_minutes": wall_mins,
                     "business_dock_minutes": biz_mins,
@@ -307,6 +349,10 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
                 "CAST(NULL AS BOOLEAN) AS arrived_in_business_hours "
                 "WHERE FALSE",
             )
+        if unknown_wids:
+            ctx.note(
+                f"WARNING: Unknown warehouse_id(s) {sorted(unknown_wids)}; defaulted timezone to {default_tz_name}"
+            )
 
         # 5. KPI aggregations
         ctx.store.write_query(
@@ -322,6 +368,7 @@ class LoadLogisticsKpi(Block[LoadLogisticsInput, LoadLogisticsOutput]):
             "SELECT client_id, warehouse_id, "
             "COUNT(*) AS trailer_count, "
             "ROUND(AVG(total_dock_minutes), 2) AS avg_dock_minutes, "
+            "ROUND(AVG(business_dock_minutes), 2) AS avg_business_dock_minutes, "
             "SUM(CASE WHEN NOT arrived_in_business_hours THEN 1 ELSE 0 END) AS after_hours_count "
             "FROM clean.dock_events GROUP BY 1, 2",
         )

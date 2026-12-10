@@ -6,23 +6,30 @@ description: >
   (task labour minutes, dock duration in wall-clock and business hours, storage
   days).
 use_when:
-  - Starting a 3PL logistics billing or KPI run from raw CSVs.
+  - Starting a 3PL logistics billing or KPI pipeline run from raw CSV exports and meta.json.
+  - Normalizing warehouse timestamps into local dates, business-hours dock minutes, and storage durations.
 not_for:
-  - Building a Knowledge Graph, deciding billability, or computing invoice charges.
+  - Building a Knowledge Graph, parsing markdown contracts, deciding billability, or pricing invoice lines.
 inputs: []
 outputs:
   - name: clients
     type: list[ClientSpec]
+    description: Validated client directory records with client_id, name, and contract_file path.
   - name: warehouses
     type: list[WarehouseSpec]
+    description: Normalized warehouse schedules including IANA timezone, business hours, and holidays.
   - name: as_of_date
     type: str
+    description: Resolved snapshot cutoff date (ISO YYYY-MM-DD) used for unshipped pallet storage days.
   - name: auto_add_limit_inr
     type: float
+    description: Monetary threshold (INR) resolved from meta.json params or default setting.
   - name: row_counts
     type: dict[str, int]
+    description: Normalized row counts written across all seven clean.* tables.
   - name: summary
     type: str
+    description: Human-readable count summary of loaded tasks, dock events, pallets, notes, and invoices.
 data_needed:
   - raw.clients
   - raw.warehouses
@@ -46,8 +53,10 @@ needs_approval: false
 settings:
   default_as_of_date:
     default: "2026-12-01"
+    description: Fallback snapshot cutoff date (YYYY-MM-DD) when meta.json omits as_of_date.
   default_auto_add_limit_inr:
     default: 25000.0
+    description: Fallback unattended auto-add limit (INR) when meta.json omits params.auto_add_limit_inr.
 use_case_types:
   - process_automation
   - analytics_automation
