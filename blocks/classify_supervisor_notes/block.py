@@ -594,30 +594,6 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
         }
 
     @staticmethod
-    def _load_entity_client_map(ctx: BlockContext) -> dict[str, str]:
-        """Map unique pallet_id/trailer_id -> client_id from existing operational tables."""
-        tables = set(ctx.store.tables())
-        candidates_map: dict[str, set[str]] = {}
-        queries = [
-            ("clean.storage", "SELECT DISTINCT pallet_id AS eid, client_id FROM clean.storage"),
-            ("clean.task_log", "SELECT DISTINCT pallet_id AS eid, client_id FROM clean.task_log"),
-            ("clean.dock_events", "SELECT DISTINCT trailer_id AS eid, client_id FROM clean.dock_events"),
-        ]
-        for tbl, sql in queries:
-            if tbl not in tables:
-                continue
-            for row in ctx.store.query(sql):
-                eid = str(row.get("eid") or "").strip()
-                cid = str(row.get("client_id") or "").strip()
-                if eid and cid:
-                    candidates_map.setdefault(eid, set()).add(cid)
-        return {
-            eid: next(iter(cids))
-            for eid, cids in candidates_map.items()
-            if len(cids) == 1
-        }
-
-    @staticmethod
     def _classify_notes_with_model(
         notes: list[dict[str, Any]],
         clients: list[ClientIn],
