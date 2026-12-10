@@ -255,7 +255,9 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         )
 
         # 1b. Resolve client_id -> contract_file path from clean.clients or graph_data
-        contract_files = self._load_contract_files(ctx, existing_tables, inputs.graph_data)
+        contract_files = self._load_contract_files(
+            ctx, existing_tables, inputs.graph_data
+        )
 
         # 2. Index warehouse fault notices by pallet_id and trailer_id
         fault_by_pallet: dict[str, list[FaultNoticeIn]] = {}
@@ -586,11 +588,6 @@ class DecideAndPrice(Block[DecidePriceInput, DecidePriceOutput]):
         charge = _compute_charge(qty, chosen)
         contract_src = (
             contract_files.get(c.client_id) if contract_files else None
-        ) or f"{contracts_folder}/{c.client_id}.md"
-        contract_src = (
-            contract_files.get(c.client_id)
-            if contract_files
-            else None
         ) or f"{contracts_folder}/{c.client_id}.md"
         full_ev = [
             *ev,
