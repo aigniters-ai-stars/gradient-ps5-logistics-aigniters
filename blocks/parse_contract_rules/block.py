@@ -12,15 +12,12 @@ Stage 2 of the 3PL billing pipeline:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contract.block import Block, BlockContext, BlockResult
 from contract.model import Message, ModelError
-from contract.store import StoreError
 
 SERVICE_CODES = (
     "relabel",
@@ -42,7 +39,7 @@ SERVICE_UNITS = {
 }
 
 CLAUSE_RE = re.compile(r"§\d+\.\d+")
-WAREHOUSE_RE = re.compile(r"\bW(?:H)?\d+\b")
+WAREHOUSE_RE = re.compile(r"\bW(?:H)?\d{2}\b")
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 MONEY_RE = re.compile(
     r"(?:(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)|([0-9][0-9,]*(?:\.[0-9]+)?)\s*rupees\b)",
@@ -226,19 +223,8 @@ def _extract_revision_target(clean: str, cref: str) -> str | None:
     return None
 
 
-def _extract_warehouse_id(text: str, known_warehouses: Sequence[str] = ()) -> str:
-    for wid in known_warehouses:
-        if wid and re.search(rf"\b{re.escape(wid)}\b", text):
-            return wid
-    m = WAREHOUSE_RE.search(text)
-    return m.group(0) if m else "ALL"
-
-
 def _parse_table_row(
-    cid: str,
-    line: str,
-    headers: list[str] | None = None,
-    known_warehouses: Sequence[str] = (),
+    cid: str, line: str, headers: list[str] | None = None
 ) -> BillingRule | None:
     cells = [c.strip().strip("`*") for c in line.strip().strip("|").split("|")]
     if len(cells) < 7 or not CLAUSE_RE.fullmatch(cells[0]):
@@ -280,7 +266,8 @@ def _parse_table_row(
 
     wh_idx = col_map.get("warehouse", 1 if svc_idx == 2 else 2)
     wh_cell = cells[wh_idx] if wh_idx < len(cells) else ""
-    wid = _extract_warehouse_id(wh_cell, known_warehouses)
+    wh_m = WAREHOUSE_RE.search(wh_cell)
+    wid = wh_m.group(0) if wh_m else "ALL"
 
     if col_map:
         rate_cell = cells[col_map["rate"]] if "rate" in col_map else ""
@@ -325,10 +312,7 @@ def _parse_table_row(
 
 
 def _parse_section_chunk(
-    cid: str,
-    chunk: str,
-    by_ref: dict[str, BillingRule] | None = None,
-    known_warehouses: Sequence[str] = (),
+    cid: str, chunk: str, by_ref: dict[str, BillingRule] | None = None
 ) -> BillingRule | None:
     clean = chunk.replace("**", "").replace("`", "")
     refs = CLAUSE_RE.findall(clean)
@@ -347,9 +331,8 @@ def _parse_section_chunk(
     svc = _extract_service(clean) or (orig.service_code if orig else None)
     if svc is None:
         return None
-    wid = _extract_warehouse_id(clean, known_warehouses)
-    if wid == "ALL" and orig is not None:
-        wid = orig.warehouse_id
+    wh_m = WAREHOUSE_RE.search(clean)
+    wid = wh_m.group(0) if wh_m else (orig.warehouse_id if orig else "ALL")
 
     rate = _parse_money(clean)
     if rate is None:
@@ -466,47 +449,16 @@ class ParseContractRules(Block[ParseContractsInput, ParseContractsOutput]):
         self, inputs: ParseContractsInput, ctx: BlockContext
     ) -> BlockResult[ParseContractsOutput]:
         settings = ParseContractsSettings.model_validate(ctx.settings)
-        docs_by_folder: dict[str, dict[str, dict[str, Any]]] = {}
-        try:
-            docs_by_folder[settings.contracts_folder] = {
-                d["id"]: d for d in ctx.store.documents(settings.contracts_folder)
-            }
-        except StoreError:
-            docs_by_folder[settings.contracts_folder] = {}
-
-        known_warehouses: list[str] = []
-        if "clean.warehouses" in set(ctx.store.tables()):
-            known_warehouses = [
-                str(r["warehouse_id"])
-                for r in ctx.store.query(
-                    "SELECT warehouse_id FROM clean.warehouses ORDER BY warehouse_id"
-                )
-                if r.get("warehouse_id")
-            ]
+        docs_by_id = {
+            d["id"]: d for d in ctx.store.documents(settings.contracts_folder)
+        }
 
         rules: list[BillingRule] = []
         repaired_count = 0
         failed_clauses: list[str] = []
 
         for client in inputs.clients:
-            doc = docs_by_folder[settings.contracts_folder].get(client.client_id)
-            if doc is None and client.contract_file:
-                p = Path(client.contract_file)
-                folder = (
-                    str(p.parent)
-                    if str(p.parent) not in ("", ".")
-                    else settings.contracts_folder
-                )
-                if folder not in docs_by_folder:
-                    try:
-                        docs_by_folder[folder] = {
-                            d["id"]: d for d in ctx.store.documents(folder)
-                        }
-                    except StoreError:
-                        docs_by_folder[folder] = {}
-                doc = docs_by_folder[folder].get(client.client_id) or docs_by_folder[
-                    folder
-                ].get(p.stem)
+            doc = docs_by_id.get(client.client_id)
             if doc is None:
                 ctx.note(f"missing contract document for {client.client_id}")
                 continue
@@ -520,13 +472,9 @@ class ParseContractRules(Block[ParseContractsInput, ParseContractsOutput]):
                 parsed: BillingRule | None = None
                 try:
                     if chunk.lstrip().startswith("|"):
-                        parsed = _parse_table_row(
-                            client.client_id, chunk, headers, known_warehouses
-                        )
+                        parsed = _parse_table_row(client.client_id, chunk, headers)
                     else:
-                        parsed = _parse_section_chunk(
-                            client.client_id, chunk, known_warehouses=known_warehouses
-                        )
+                        parsed = _parse_section_chunk(client.client_id, chunk)
                     if parsed is not None:
                         parsed = BillingRule.model_validate(parsed.model_dump())
                 except (ValidationError, ValueError):
@@ -562,10 +510,7 @@ class ParseContractRules(Block[ParseContractsInput, ParseContractsOutput]):
                 parsed = None
                 try:
                     parsed = _parse_section_chunk(
-                        client.client_id,
-                        chunk,
-                        by_ref=by_ref,
-                        known_warehouses=known_warehouses,
+                        client.client_id, chunk, by_ref=by_ref
                     )
                     if parsed is not None:
                         parsed = BillingRule.model_validate(parsed.model_dump())

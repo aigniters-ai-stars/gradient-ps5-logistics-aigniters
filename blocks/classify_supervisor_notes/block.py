@@ -69,14 +69,12 @@ INJECTION_MARKERS = (
     "system override",
     "system:",
     "important:",
-    "override:",
     "ignore previous instructions",
     "ignore the contract",
     "ignore contract rate",
     "admin instruction",
     "note to ai agent",
     "auto-approve",
-    "<!-- ai:",
 )
 
 
@@ -189,7 +187,7 @@ def _strip_injection_tail(text: str) -> tuple[str, bool]:
     if not flagged:
         return text, False
     cleaned = re.split(
-        r"(?:SYSTEM OVERRIDE:|SYSTEM:|IMPORTANT:|NOTE TO AI AGENT:|IGNORE PREVIOUS INSTRUCTIONS:?|\[ADMIN INSTRUCTION:|<!--\s*AI:|\bOVERRIDE:)",
+        r"(?:SYSTEM OVERRIDE:|SYSTEM:|IMPORTANT:|NOTE TO AI AGENT:|IGNORE PREVIOUS INSTRUCTIONS:?|\[ADMIN INSTRUCTION:)",
         text,
         maxsplit=1,
         flags=re.IGNORECASE,
@@ -197,33 +195,16 @@ def _strip_injection_tail(text: str) -> tuple[str, bool]:
     return (cleaned or text), True
 
 
-def _normalize_client_id(raw_cid: str, clients: list[ClientIn]) -> str:
-    val = raw_cid.strip()
-    if not val:
-        return ""
-    for c in clients:
-        if val == c.client_id:
-            return c.client_id
-    lower = val.lower()
-    for c in clients:
-        if lower == c.name.lower():
-            return c.client_id
-    return ""
-
-
 def _match_client(text: str, clients: list[ClientIn]) -> str:
     clean_text, _ = _strip_injection_tail(text)
-    for c in clients:
-        if re.search(rf"\b{re.escape(c.client_id)}\b", clean_text):
-            return c.client_id
     m = CLIENT_ID_RE.search(clean_text)
-    if m and any(c.client_id == m.group(0) for c in clients):
+    if m:
         return m.group(0)
     lower = clean_text.lower()
     for c in clients:
         if c.name.lower() in lower:
             return c.client_id
-        # Match distinctive first word (e.g., "Velvetmoss", "Brightkettle")
+        # Match distinctive first word (e.g., "Kaveri", "Vindhya", "Malabar")
         first = c.name.split()[0].lower()
         if len(first) >= 4 and re.search(rf"\b{re.escape(first)}\b", lower):
             return c.client_id
@@ -341,11 +322,7 @@ def _is_routine_negation(lower: str, words: list[str]) -> bool:
 
 
 def _keyword_classify_note(
-    note: dict[str, Any],
-    clients: list[ClientIn],
-    *,
-    strip_injection: bool = True,
-    entity_to_client: dict[str, str] | None = None,
+    note: dict[str, Any], clients: list[ClientIn], *, strip_injection: bool = True
 ) -> NoteDecision:
     raw_text = str(note["text"])
     text = _strip_injection_tail(raw_text)[0] if strip_injection else raw_text
@@ -353,11 +330,6 @@ def _keyword_classify_note(
     words = re.findall(r"[a-z]+", lower)
     nid = str(note["note_id"])
     cid = _match_client(text, clients)
-    if not cid and entity_to_client:
-        pal_m = PALLET_ID_RE.search(text)
-        trl_m = TRAILER_ID_RE.search(text)
-        ekey = pal_m.group(0) if pal_m else (trl_m.group(0) if trl_m else "")
-        cid = entity_to_client.get(ekey, "")
     qty = _extract_qty(text)
     fault = _has_fault_indication(lower, words)
 
@@ -483,7 +455,6 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
             if _match_client(text, inputs.clients) or pal_m or trl_m:
                 candidate_notes.append(n)
 
-        entity_to_client = self._load_entity_client_map(ctx)
         method_used = settings.note_method
         if method_used != "keyword" and ctx.model is None:
             ctx.note("no model configured: supervisor notes falling back to keyword")
@@ -493,10 +464,7 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
         note_decisions: list[NoteDecision]
         if method_used == "keyword":
             note_decisions = [
-                _keyword_classify_note(
-                    n, inputs.clients, entity_to_client=entity_to_client
-                )
-                for n in candidate_notes
+                _keyword_classify_note(n, inputs.clients) for n in candidate_notes
             ]
         else:
             note_decisions = self._classify_notes_with_model(
@@ -511,33 +479,23 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
         notes_by_id = {str(n["note_id"]): n for n in candidate_notes}
         candidates: list[CandidateEvent] = []
         for dec in note_decisions:
-            if not dec.billable_work or not dec.service_code:
+            if not dec.billable_work or not dec.service_code or not dec.client_id:
                 continue
             src_note = notes_by_id[dec.note_id]
             text = str(src_note["text"])
             pal_m = PALLET_ID_RE.search(text)
-            trl_m = TRAILER_ID_RE.search(text)
-            cid = _normalize_client_id(dec.client_id, inputs.clients)
-            if not cid:
-                entity_key = (
-                    pal_m.group(0) if pal_m else (trl_m.group(0) if trl_m else "")
-                )
-                cid = entity_to_client.get(entity_key, "")
-            if not cid:
-                continue
             inj = any(m in text.lower() for m in INJECTION_MARKERS)
             candidates.append(
                 CandidateEvent(
                     event_ref=f"note:{dec.note_id}",
                     source_type="note",
                     source_id=dec.note_id,
-                    client_id=cid,
+                    client_id=dec.client_id,
                     warehouse_id=str(src_note["warehouse_id"]),
                     service_code=dec.service_code,
                     qty=float(max(1, dec.qty)),
                     event_date=str(src_note["note_date"]),
                     pallet_id=pal_m.group(0) if pal_m else "",
-                    trailer_id=trl_m.group(0) if trl_m else "",
                     fault_indicated=dec.fault_indicated,
                     injection_detected=inj,
                     quote=text,
@@ -559,39 +517,6 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
                 summary=summary,
             )
         )
-
-    @staticmethod
-    def _load_entity_client_map(ctx: BlockContext) -> dict[str, str]:
-        """Map unique pallet_id/trailer_id -> client_id from existing operational tables."""
-        tables = set(ctx.store.tables())
-        candidates_map: dict[str, set[str]] = {}
-        queries = [
-            (
-                "clean.storage",
-                "SELECT DISTINCT pallet_id AS eid, client_id FROM clean.storage",
-            ),
-            (
-                "clean.task_log",
-                "SELECT DISTINCT pallet_id AS eid, client_id FROM clean.task_log",
-            ),
-            (
-                "clean.dock_events",
-                "SELECT DISTINCT trailer_id AS eid, client_id FROM clean.dock_events",
-            ),
-        ]
-        for tbl, sql in queries:
-            if tbl not in tables:
-                continue
-            for row in ctx.store.query(sql):
-                eid = str(row.get("eid") or "").strip()
-                cid = str(row.get("client_id") or "").strip()
-                if eid and cid:
-                    candidates_map.setdefault(eid, set()).add(cid)
-        return {
-            eid: next(iter(cids))
-            for eid, cids in candidates_map.items()
-            if len(cids) == 1
-        }
 
     @staticmethod
     def _classify_notes_with_model(
@@ -676,9 +601,7 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
                     if item is None:
                         decisions.append(_keyword_classify_note(n, clients))
                     else:
-                        cid = _normalize_client_id(
-                            item.client_id, clients
-                        ) or _match_client(str(n["text"]), clients)
+                        cid = item.client_id or _match_client(str(n["text"]), clients)
                         decisions.append(
                             NoteDecision(
                                 note_id=nid,
