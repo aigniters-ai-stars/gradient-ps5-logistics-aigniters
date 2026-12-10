@@ -13,15 +13,20 @@ not_for:
 inputs:
   - name: clients
     type: list[ClientIn]
+    description: Client records mapping client_id, name, and contract_file path.
 outputs:
   - name: rules
     type: list[BillingRule]
+    description: Validated contract billing rules with normalized warehouses and effective dates.
   - name: repaired_count
     type: int
+    description: Count of malformed clauses successfully repaired by the language model.
   - name: failed_clauses
     type: list[str]
+    description: Identifiers of clauses that could not be parsed or failed verification.
   - name: summary
     type: str
+    description: Human-readable count summary of parsed rules, repairs, and warnings.
 data_needed:
   - documents:contracts
 writes:
@@ -30,8 +35,10 @@ needs_approval: false
 settings:
   contracts_folder:
     default: contracts
+    description: Document folder inside data_dir containing client markdown agreements.
   use_model_repair:
     default: true
+    description: Enable bounded model repair on clauses failing deterministic parsing.
 use_case_types:
   - process_automation
   - decision_intelligence

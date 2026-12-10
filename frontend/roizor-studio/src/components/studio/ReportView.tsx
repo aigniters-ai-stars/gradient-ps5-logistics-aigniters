@@ -44,10 +44,12 @@ const fmtOf = (k: KpiFigure) => (v: number) => {
   if (k.unit === "count") return new Intl.NumberFormat("en").format(Math.round(v));
   if (sample.endsWith("pts")) return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} pts`;
   if (sample.endsWith("%")) return `${v.toFixed(1)}%`;
-  if (sample.startsWith("£")) return v >= 1e6 ? `£${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `£${(v / 1e3).toFixed(1)}K` : `£${Math.round(v)}`;
-  if (sample.startsWith("INR") || sample.startsWith("₹")) {
-    return v >= 1e6 ? `₹${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `₹${(v / 1e3).toFixed(1)}K` : `₹${Math.round(v)}`;
+  const fmtMoney = (prefix: string) =>
+    v >= 1e6 ? `${prefix}${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${prefix}${(v / 1e3).toFixed(1)}K` : `${prefix}${Math.round(v)}`;
+  for (const sym of ["£", "$", "€", "AED "] as const) {
+    if (sample.startsWith(sym.trim())) return fmtMoney(sym);
   }
+  if (sample.startsWith("INR") || sample.startsWith("₹")) return fmtMoney("₹");
   if (sample.endsWith("×")) return `${v.toFixed(2)}×`;
   return v.toFixed(1);
 };

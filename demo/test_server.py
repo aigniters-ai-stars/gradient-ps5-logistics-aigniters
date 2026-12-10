@@ -87,6 +87,16 @@ def test_http_health_and_usecase_endpoints() -> None:
         with pytest.raises(HTTPError) as err:
             urlopen(req, timeout=5)
         assert err.value.code == 400
+
+        opt_req = Request(
+            f"http://127.0.0.1:{port}/api/run",
+            headers={"Origin": "http://localhost:5173"},
+            method="OPTIONS",
+        )
+        with urlopen(opt_req, timeout=5) as opt_resp:
+            assert opt_resp.status == 204
+            assert opt_resp.read() == b""
+            assert opt_resp.headers.get("Access-Control-Allow-Origin") == "http://localhost:5173"
     finally:
         server.shutdown()
         server.server_close()

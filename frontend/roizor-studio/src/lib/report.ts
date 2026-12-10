@@ -230,11 +230,22 @@ export type Report = {
 const list = (v: unknown) => (Array.isArray(v) ? (v as string[]) : []);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+const currencySymbolOf = (code: string): string => {
+  const up = code.trim().toUpperCase();
+  if (up === "USD") return "$";
+  if (up === "EUR") return "€";
+  if (up === "GBP") return "£";
+  if (up === "INR") return "₹";
+  return up ? `${up} ` : "₹";
+};
+
 export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: LiveRunResponse | null = null): Report {
   const area = areaOf(spec.area);
   const kind = kindOf(spec.kind);
   const subjects = (area?.subjectAreas ?? []).filter((s) => spec.subjects.includes(s.id));
-  const sym = spec.area === "logistics-billing" ? "₹" : "£";
+  const routeNode = graph.nodes.find((n) => n.type === "route_and_report");
+  const routeCur = typeof routeNode?.config.currency === "string" ? routeNode.config.currency : "INR";
+  const sym = spec.area === "logistics-billing" ? currencySymbolOf(routeCur) : "£";
   const kpis = kpisOf(spec).slice(0, 4).map((k) => figureOf(k, period, sym));
   const by = list(spec.values.breakdowns).length ? list(spec.values.breakdowns) : (area?.breakdowns ?? ["week"]);
   const breakdowns = kpis[0] ? by.filter((b) => b !== "week").slice(0, 2).map((b) => breakdownOf(b, kpis[0], period, sym)) : [];
@@ -267,7 +278,7 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
       kpis[0] = {
         ...kpis[0],
         unit: "money",
-        value: fmtValue(recoveredInr, "money", kpis[0].name, "₹"),
+        value: fmtValue(recoveredInr, "money", kpis[0].name, sym),
         delta: score ? `${(score.total_recovery_rate * 100).toFixed(1)}% recovery` : `${autoCount + analystCount} lines`,
         good: score ? score.passed : recoveredInr > 0,
         direction: "up",
@@ -312,7 +323,7 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
           kpi: kpis[0].name,
           rows: entries.map(([cid, amt]) => ({
             label: cid,
-            value: `₹${Math.round(amt).toLocaleString("en-IN")}`,
+            value: `${sym}${Math.round(amt).toLocaleString(routeCur === "INR" ? "en-IN" : "en")}`,
             share: amt / maxVal,
             delta: `${Math.round((amt / Math.max(1, recoveredInr)) * 100)}%`,
             direction: "up",
@@ -326,7 +337,7 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
         id: ln.event_ref,
         title: `${ln.client_id} · ${ln.service_code} (${ln.event_ref})`,
         detail: `Clause ${ln.clause_ref} · over auto-add threshold or ambiguous`,
-        impact: `₹${Math.round(ln.charge).toLocaleString("en-IN")}`,
+        impact: `${sym}${Math.round(ln.charge).toLocaleString(routeCur === "INR" ? "en-IN" : "en")}`,
       }));
     }
   }
@@ -338,7 +349,7 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
     const analystLines = liveRun.score?.analyst_lines ?? liveRun.route.analyst_count ?? 0;
     const rateNote = liveRun.score ? ` (${(liveRun.score.total_recovery_rate * 100).toFixed(1)}%)` : "";
     narrative.push(
-      `Executed Statement 5 7-block pipeline on ${liveRun.data_dir}: recovered ₹${Math.round(recoveredVal).toLocaleString("en-IN")}${rateNote}, auto-added ${autoLines} lines, queued ${analystLines} exceptions for analyst review.`,
+      `Executed Statement 5 7-block pipeline on ${liveRun.data_dir}: recovered ${sym}${Math.round(recoveredVal).toLocaleString(routeCur === "INR" ? "en-IN" : "en")}${rateNote}, auto-added ${autoLines} lines, queued ${analystLines} exceptions for analyst review.`,
     );
   } else {
     const [a, b] = kpis;

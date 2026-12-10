@@ -27,7 +27,7 @@ USECASE_PATH = ROOT / "usecase" / "usecase.yaml"
 RUNS_DIR = ROOT / "runs"
 MAX_BODY_BYTES = 65_536
 _RUN_LOCK = threading.Lock()
-_LAST_EXECUTE_CACHE: dict[str, Any] | None = None
+_LAST_EXECUTE_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def discover_datasets(root: Path = ROOT) -> list[str]:
@@ -260,12 +260,26 @@ def execute_pipeline(payload: dict[str, Any], root: Path = ROOT) -> dict[str, An
         "score": score_payload,
         "logs": logs,
     }
-    global _LAST_EXECUTE_CACHE
-    _LAST_EXECUTE_CACHE = payload_out
+    _LAST_EXECUTE_CACHE[str(root.resolve())] = payload_out
+    cache_path = root / "runs" / ".cache" / "last_execute.json"
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(payload_out), encoding="utf-8")
+    except OSError:
+        pass
     return payload_out
 
 
 def _snapshot_from_disk(root: Path) -> dict[str, Any] | None:
+    cache_path = root / "runs" / ".cache" / "last_execute.json"
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict):
+                return cached
+        except (OSError, json.JSONDecodeError):
+            pass
+
     res_path = root / "research" / "results.json"
     runs = list_run_records(root / "runs", limit=1)
     if not res_path.is_file() or not runs:
@@ -277,6 +291,8 @@ def _snapshot_from_disk(root: Path) -> dict[str, Any] | None:
         raw_dir = str(latest_run.get("data_dir") or "data/out")
         data_dir = Path(raw_dir) if Path(raw_dir).is_absolute() else (root / raw_dir)
         results = load_results(res_path)
+        if results.model_calls != int(latest_run.get("total_model_calls") or 0):
+            return None
         all_lines = as_dicts(results.records.get("lines", []))
         auto_lines = [ln for ln in all_lines if ln.get("route") == "auto_added"]
         analyst_lines = [ln for ln in all_lines if ln.get("route") == "analyst"]
@@ -292,7 +308,10 @@ def _snapshot_from_disk(root: Path) -> dict[str, Any] | None:
         analyst_inr = round(sum(float(ln.get("charge") or 0.0) for ln in analyst_lines), 2)
         score_payload: dict[str, Any] | None = None
         if data_dir.is_dir() and key_path(data_dir).exists():
-            sc = score_statement5(data_dir.name, results, load_key(data_dir))
+            key = load_key(data_dir)
+            if results.statement != key.statement:
+                return None
+            sc = score_statement5(data_dir.name, results, key)
             score_payload = asdict(sc)
             score_payload["passed"] = sc.passed
         return {
@@ -330,7 +349,9 @@ def latest_results_snapshot(root: Path = ROOT) -> dict[str, Any]:
     res_path = root / "research" / "results.json"
     sc_path = root / "research" / "scorecard.md"
     exp_path = root / "research" / "experiments.json"
-    last_execute = _LAST_EXECUTE_CACHE or _snapshot_from_disk(root)
+    last_execute = _LAST_EXECUTE_CACHE.get(
+        str(root.resolve())
+    ) or _snapshot_from_disk(root)
     return {
         "runs": list_run_records(root / "runs", limit=8),
         "has_results": res_path.is_file(),
@@ -352,21 +373,27 @@ class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _send_json(self, code: int, data: Any) -> None:
-        body = json.dumps(data).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+    def _send_cors_headers(self) -> None:
         origin = self.headers.get("Origin", "")
         if origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+    def _send_json(self, code: int, data: Any) -> None:
+        body = json.dumps(data).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self) -> None:
-        self._send_json(HTTPStatus.NO_CONTENT, {})
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Content-Length", "0")
+        self._send_cors_headers()
+        self.end_headers()
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
@@ -421,6 +448,11 @@ class StudioHandler(BaseHTTPRequestHandler):
             result = execute_pipeline(payload, root=self.root)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"pipeline failed: {exc}"}
+            )
             return
         self._send_json(HTTPStatus.OK, result)
 

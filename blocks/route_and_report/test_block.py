@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from contract.block import make_context
 from contract.scoring import Evidence
+from contract.store import Store
 
 from .block import PricedDecisionIn, RouteAndReport, RouteReportInput
 
@@ -212,3 +214,161 @@ def test_hardened_routing_boundaries_cross_ref_dedup_and_evidence_fallback(
     assert by_ref["task:T11"].route == "analyst"
     assert len(by_ref["task:T11"].evidence) == 1
     assert by_ref["task:T11"].evidence[0].source == "agent"
+
+
+def test_over_limit_multi_clause_override_and_live_outputs(tmp_path: Path) -> None:
+    def decision(
+        event_ref: str,
+        *,
+        charge: float,
+        clauses: int = 1,
+        client_id: str = "CL01",
+    ) -> PricedDecisionIn:
+        return PricedDecisionIn(
+            event_ref=event_ref,
+            source_refs=[event_ref],
+            client_id=client_id,
+            warehouse_id="WH01",
+            service_code="relabel",
+            clause_ref="§1.1",
+            matched_clause_count=clauses,
+            qty=1.0,
+            rate=charge,
+            charge=charge,
+            billable=True,
+            reason="billable",
+            decided_by="rules",
+            evidence=[Evidence(source="task_log.csv", id=event_ref, quote="relabel")],
+        )
+
+    decisions = [
+        decision("task:T20", charge=15000.0, clauses=1, client_id="CL01"),
+        decision("task:T21", charge=25000.01, clauses=1, client_id="CL02"),
+        decision("task:T22", charge=5000.0, clauses=2, client_id="CL01"),
+    ]
+
+    # 1. Default limit 25,000 INR: T20 auto_added, T21 (25,000.01) & T22 (2 clauses) -> analyst
+    store = Store(dry_run=False)
+    outbox = tmp_path / "outbox"
+    ctx_live = make_context(store=store, dry_run=False, outbox_dir=outbox)
+    out = (
+        RouteAndReport()
+        .run(
+            RouteReportInput(decisions=decisions, auto_add_limit_inr=25000.0), ctx_live
+        )
+        .output
+    )
+    by_ref = {ln.event_ref: ln for ln in out.lines}
+    assert by_ref["task:T20"].route == "auto_added"
+    assert by_ref["task:T21"].route == "analyst"
+    assert by_ref["task:T22"].route == "analyst"
+    assert out.auto_added_count == 1
+    assert out.analyst_count == 2
+
+    # Verify live outbox files & DuckDB kpi.* tables written
+    auto_json = json.loads((outbox / "auto_added_invoice_lines.json").read_text())
+    analyst_json = json.loads((outbox / "analyst_exception_queue.json").read_text())
+    assert [ln["event_ref"] for ln in auto_json] == ["task:T20"]
+    assert {ln["event_ref"] for ln in analyst_json} == {"task:T21", "task:T22"}
+    assert (outbox / "revenue_recovery_report.md").is_file()
+
+    by_client = {
+        r["client_id"]: r["recovered_inr"]
+        for r in store.query("SELECT * FROM kpi.recovered_revenue_by_client")
+    }
+    assert by_client == {"CL01": 20000.0, "CL02": 25000.01}
+
+    # 2. limit_override_inr=10000 forces T20 (15,000) into analyst too
+    ctx_override = make_context(
+        dry_run=True,
+        outbox_dir=tmp_path / "outbox2",
+        settings={"limit_override_inr": 10000.0},
+    )
+    out_ov = (
+        RouteAndReport()
+        .run(
+            RouteReportInput(decisions=[decisions[0]], auto_add_limit_inr=25000.0),
+            ctx_override,
+        )
+        .output
+    )
+    assert out_ov.auto_added_count == 0
+    assert out_ov.analyst_count == 1
+
+
+def test_over_limit_multi_clause_override_and_live_outputs(tmp_path: Path) -> None:
+    def decision(
+        event_ref: str,
+        *,
+        charge: float,
+        clauses: int = 1,
+        client_id: str = "CL01",
+    ) -> PricedDecisionIn:
+        return PricedDecisionIn(
+            event_ref=event_ref,
+            source_refs=[event_ref],
+            client_id=client_id,
+            warehouse_id="WH01",
+            service_code="relabel",
+            clause_ref="§1.1",
+            matched_clause_count=clauses,
+            qty=1.0,
+            rate=charge,
+            charge=charge,
+            billable=True,
+            reason="billable",
+            decided_by="rules",
+            evidence=[Evidence(source="task_log.csv", id=event_ref, quote="relabel")],
+        )
+
+    decisions = [
+        decision("task:T20", charge=15000.0, clauses=1, client_id="CL01"),
+        decision("task:T21", charge=25000.01, clauses=1, client_id="CL02"),
+        decision("task:T22", charge=5000.0, clauses=2, client_id="CL01"),
+    ]
+
+    # 1. Default limit 25,000 INR: T20 auto_added, T21 (25,000.01) & T22 (2 clauses) -> analyst
+    store = Store(dry_run=False)
+    outbox = tmp_path / "outbox"
+    ctx_live = make_context(store=store, dry_run=False, outbox_dir=outbox)
+    out = (
+        RouteAndReport()
+        .run(RouteReportInput(decisions=decisions, auto_add_limit_inr=25000.0), ctx_live)
+        .output
+    )
+    by_ref = {ln.event_ref: ln for ln in out.lines}
+    assert by_ref["task:T20"].route == "auto_added"
+    assert by_ref["task:T21"].route == "analyst"
+    assert by_ref["task:T22"].route == "analyst"
+    assert out.auto_added_count == 1
+    assert out.analyst_count == 2
+
+    # Verify live outbox files & DuckDB kpi.* tables written
+    auto_json = json.loads((outbox / "auto_added_invoice_lines.json").read_text())
+    analyst_json = json.loads((outbox / "analyst_exception_queue.json").read_text())
+    assert [ln["event_ref"] for ln in auto_json] == ["task:T20"]
+    assert {ln["event_ref"] for ln in analyst_json} == {"task:T21", "task:T22"}
+    assert (outbox / "revenue_recovery_report.md").is_file()
+
+    by_client = {
+        r["client_id"]: r["recovered_inr"]
+        for r in store.query("SELECT * FROM kpi.recovered_revenue_by_client")
+    }
+    assert by_client == {"CL01": 20000.0, "CL02": 25000.01}
+
+    # 2. limit_override_inr=10000 forces T20 (15,000) into analyst too
+    ctx_override = make_context(
+        dry_run=True,
+        outbox_dir=tmp_path / "outbox2",
+        settings={"limit_override_inr": 10000.0},
+    )
+    out_ov = (
+        RouteAndReport()
+        .run(
+            RouteReportInput(decisions=[decisions[0]], auto_add_limit_inr=25000.0),
+            ctx_override,
+        )
+        .output
+    )
+    assert out_ov.auto_added_count == 0
+    assert out_ov.analyst_count == 1

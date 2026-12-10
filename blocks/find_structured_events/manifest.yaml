@@ -12,17 +12,23 @@ not_for:
 inputs:
   - name: rules
     type: list[RuleIn]
+    description: Validated contract billing rules providing free allowances and business-hours flags.
 outputs:
   - name: candidates
     type: list[CandidateEvent]
+    description: Candidate billable events detected from task_log, dock_events, and storage.
   - name: task_count
     type: int
+    description: Count of billable extra-work candidates extracted from clean.task_log.
   - name: dock_count
     type: int
+    description: Count of detention and after-hours candidates from clean.dock_events.
   - name: storage_count
     type: int
+    description: Count of over-stay storage candidates from clean.storage.
   - name: summary
     type: str
+    description: Human-readable count summary across task, dock, and storage candidates.
 data_needed:
   - clean.task_log
   - clean.dock_events
@@ -32,8 +38,10 @@ needs_approval: false
 settings:
   default_free_dock_hours:
     default: 2
+    description: Fallback dock free-time allowance (hours) when no contract clause specifies one.
   default_free_storage_days:
     default: 14
+    description: Fallback storage free-days allowance when no contract clause specifies one.
 use_case_types:
   - process_automation
   - analytics_automation
