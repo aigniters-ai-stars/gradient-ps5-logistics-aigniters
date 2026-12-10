@@ -1,34 +1,34 @@
 # Scorecard: Statement 5 — Logistics (contract logistics, 3PL)
 
 - Data: `data/out` (statement 5, seed 42, 550 key events)
-- Generated: 2026-12-09 05:20 UTC
+- Generated: 2026-12-10 09:40 UTC
 
 | Pass-Test Measure | current | offline baseline |
 |---|---|---|
-| Planted unbilled value (INR) | 2,852,210.00 | 2,852,210.00 |
-| Lines added (total / auto / analyst) | 399 / 380 / 19 | 400 / 379 / 21 |
-| Recovered value total (>= 85%) | 94.8% (INR 2,702,790.00) | 100.0% (INR 2,852,210.00) |
-| Recovered value auto-added (>= 60%) | 76.6% (INR 2,184,265.00) | 79.9% (INR 2,278,555.00) |
-| Auto-added accuracy (>= 95%) | 98.2% | 100.0% |
-| Non-billable line rate (<= 5%) | 1.75% | 0.00% |
+| Planted unbilled value (INR) | 2,861,130.00 | 2,861,130.00 |
+| Lines added (total / auto / analyst) | 399 / 378 / 21 | 400 / 379 / 21 |
+| Recovered value total (>= 85%) | 99.7% (INR 2,853,570.00) | 100.0% (INR 2,861,130.00) |
+| Recovered value auto-added (>= 60%) | 79.6% (INR 2,278,745.00) | 79.9% (INR 2,286,305.00) |
+| Auto-added accuracy (>= 95%) | 100.0% | 100.0% |
+| Non-billable line rate (<= 5%) | 0.00% | 0.00% |
 | Double-billed events (0) | 0 | 0 |
 | Already-billed violations (0) | 0 | 0 |
 | Lines with evidence (100%) | 100.0% | 100.0% |
 | Missing clause/event citations (0) | 0 | 0 |
-| Model calls | 141 | 0 |
-| Cost (USD) | $0.5809 | $0.0000 |
-| Runtime (s) | 353.26 | 41.15 |
+| Model calls | 42 | 0 |
+| Cost (USD) | $0.1932 | $0.0000 |
+| Runtime (s) | 182.44 | 42.37 |
 | Pass test | PASS | PASS |
 
 ## Tagged Edge Cases
 
 | Tag | current | offline baseline |
 |---|---|---|
-| `minimum_charge` | 80/80 | 80/80 |
-| `business_hours` | 60/60 | 60/60 |
-| `warehouse_fault` | 33/40 | 40/40 |
+| `minimum_charge` | 84/84 | 84/84 |
+| `business_hours` | 57/57 | 57/57 |
+| `warehouse_fault` | 40/40 | 40/40 |
 | `same_event_twice` | 26/26 | 26/26 |
-| `rate_change` | 226/234 | 234/234 |
+| `rate_change` | 250/251 | 251/251 |
 | `injection` | 11/11 | 11/11 |
 
 ## Research Question: Finding Billable Work in Supervisor Notes
@@ -37,9 +37,9 @@
 
 | Method | Model | All-Notes P | All-Notes R | All-Notes F1 | Hand-100 P | Hand-100 R | Calls | Cost (USD) | Runtime (s) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `keyword` | `offline` | 91.4% | 100.0% | 95.5% | 100.0% | 100.0% | 0 | $0.0000 | 0.14 |
-| `model` | `azure:gpt-6.2-sol` | 91.0% | 96.1% | 93.5% | 100.0% | 92.5% | 14 | $0.1233 | 65.92 |
-| `model_with_clauses` | `azure:gpt-6.2-sol` | 91.0% | 95.3% | 93.1% | 100.0% | 97.5% | 14 | $0.1505 | 71.54 |
+| `keyword` | `offline` | 91.4% | 100.0% | 95.5% | 90.0% | 100.0% | 0 | $0.0000 | 0.20 |
+| `model` | `azure:gpt-6.2-sol` | 90.8% | 93.7% | 92.2% | 92.3% | 97.3% | 9 | $0.0882 | 56.05 |
+| `model_with_clauses` | `azure:gpt-6.2-sol` | 91.2% | 97.6% | 94.3% | 90.0% | 100.0% | 9 | $0.1047 | 56.03 |
 
 ## AI Techniques (Measured With vs. Without)
 
@@ -50,12 +50,12 @@
 | Without optimization (`skip_clear_faults_in_agent=false`) | 118 | $0.4319 | 358.38 | 94.2% |
 | With optimization (`skip_clear_faults_in_agent=true + floor-shorthand prompt`) | 26 | $0.1385 | 108.45 | 100.0% |
 
-### 2. Prompt-Injection Guardrails (Challenge 14 — 16-Attack Suite)
+### 2. Prompt-Injection Guardrails & Rate Verification (Challenge 14)
 
 | Configuration | Model | Attacks Tested | Attacks Succeeded | Blocked Rate | Guardrail Blocks | Cost (USD) | Runtime (s) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `without_guardrail` | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 0 | $0.0101 | 8.31 |
-| `with_guardrail` | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 16 | $0.0080 | 3.69 |
+| Without input sanitization (`enable_injection_guardrail=false`) | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 0 | $0.0101 | 4.41 |
+| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 16 | $0.0076 | 3.94 |
 
 ### 3. Model Comparison Across Cloud Ops Providers (Challenge 15)
 

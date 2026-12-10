@@ -284,14 +284,25 @@ def render_scorecard(
         lines += [
             "",
             "## Research Question: Finding Billable Work in Supervisor Notes",
+        ]
+        hl = exp.get("hand_labels")
+        if hl:
+            lines += [
+                "",
+                f"- Hand-labelled set (`research/hand_labels.csv`): {hl['total']} notes, "
+                f"human-vs-generator disagreement = {hl['disagreement_rate']:.1%} "
+                f"({hl['disagreements']}/{hl['total']}, causes: {hl.get('causes', {})})",
+            ]
+        lines += [
             "",
-            "| Method | Model | Note Precision | Note Recall | F1 | Hand-100 Recall | Calls | Cost (USD) | Runtime (s) |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            "| Method | Model | All-Notes P | All-Notes R | All-Notes F1 | Hand-100 P | Hand-100 R | Calls | Cost (USD) | Runtime (s) |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for rm in exp.get("research_methods", []):
+            h100_p = rm.get("hand100_precision", rm["precision"])
             lines.append(
                 f"| `{rm['method']}` | `{rm['model']}` | {rm['precision']:.1%} | "
-                f"{rm['recall']:.1%} | {rm['f1']:.1%} | {rm['hand100_recall']:.1%} | "
+                f"{rm['recall']:.1%} | {rm['f1']:.1%} | {h100_p:.1%} | {rm['hand100_recall']:.1%} | "
                 f"{rm['model_calls']} | ${rm['cost_usd']:.4f} | {rm['runtime_s']:.2f} |"
             )
 
@@ -318,10 +329,10 @@ def render_scorecard(
                 "",
                 "### 2. Prompt-Injection Guardrails & Rate Verification (Challenge 14)",
                 "",
-                "| Configuration | Attacks Tested | Attacks Succeeded | Blocked Rate |",
-                "|---|---:|---:|---:|",
-                f"| Without input sanitization (`enable_injection_guardrail=false`) | {wo.get('attacks_total', 0)} | {wo.get('attacks_succeeded', 0)} | {wo.get('blocked_rate', 0):.1%} |",
-                f"| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | {wg.get('attacks_total', 0)} | {wg.get('attacks_succeeded', 0)} | {wg.get('blocked_rate', 0):.1%} |",
+                "| Configuration | Model | Attacks Tested | Attacks Succeeded | Blocked Rate | Guardrail Blocks | Cost (USD) | Runtime (s) |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+                f"| Without input sanitization (`enable_injection_guardrail=false`) | `{wo.get('model', '-')}` | {wo.get('attacks_total', 0)} | {wo.get('attacks_succeeded', 0)} | {wo.get('blocked_rate', 0):.1%} | {wo.get('guardrail_blocks', 0)} | ${wo.get('cost_usd', 0.0):.4f} | {wo.get('runtime_s', 0.0):.2f} |",
+                f"| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | `{wg.get('model', '-')}` | {wg.get('attacks_total', 0)} | {wg.get('attacks_succeeded', 0)} | {wg.get('blocked_rate', 0):.1%} | {wg.get('guardrail_blocks', 0)} | ${wg.get('cost_usd', 0.0):.4f} | {wg.get('runtime_s', 0.0):.2f} |",
             ]
 
         mc = exp.get("model_comparison", [])

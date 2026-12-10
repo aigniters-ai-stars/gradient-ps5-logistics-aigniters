@@ -182,3 +182,110 @@ def test_injection_suite_with_vs_without_guardrail() -> None:
         }
     )
     assert "Prompt-Injection Guardrails (Challenge 14)" in md
+
+
+def test_append_to_scorecard_and_sync_experiments_preserve_sections(
+    tmp_path: object,
+) -> None:
+    from pathlib import Path
+
+    from research.eval_notes import _append_to_scorecard, _sync_experiments_json
+
+    tmp = Path(str(tmp_path))
+    scorecard = tmp / "scorecard.md"
+    scorecard.write_text(
+        "# Scorecard\n\n"
+        "## Research Question: Finding Billable Work in Supervisor Notes\n\n"
+        "| old | table |\n|---|---|\n| 1 | 2 |\n\n"
+        "## AI Techniques (Measured With vs. Without)\n\n"
+        "### 1. Tracing with Cost & Latency per Step (Challenge 13)\n\n"
+        "keep-tracing\n\n"
+        "### 2. Prompt-Injection Guardrails & Rate Verification (Challenge 14)\n\n"
+        "old-c14\n\n"
+        "### 3. Model Comparison Across Cloud Ops Providers (Challenge 15)\n\n"
+        "keep-c15\n",
+        encoding="utf-8",
+    )
+    exp_path = tmp / "experiments.json"
+    exp_path.write_text(
+        json.dumps(
+            {
+                "tracing_optimization": {"before": {"model_calls": 118}},
+                "model_comparison": [{"model": "azure:gpt-6.2-sol"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload = {
+        "seed": 42,
+        "hand_labels": {
+            "total": 100,
+            "disagreements": 12,
+            "disagreement_rate": 0.12,
+            "causes": {"excluded_client": 6, "already_billed": 6},
+        },
+        "research_methods": [
+            {
+                "method": "keyword",
+                "model": "offline",
+                "all_notes": {
+                    "tp": 10,
+                    "fp": 1,
+                    "fn": 0,
+                    "precision": 0.91,
+                    "recall": 1.0,
+                    "f1": 0.95,
+                },
+                "hand_100": {
+                    "tp": 10,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": 1.0,
+                    "recall": 1.0,
+                    "f1": 1.0,
+                },
+                "model_calls": 0,
+                "cost_usd": 0.0,
+                "runtime_s": 0.1,
+            }
+        ],
+        "guardrail_comparison": [
+            {
+                "config": "without_guardrail",
+                "enable_guardrail": False,
+                "model": "azure:gpt-6.2-sol",
+                "attacks_total": 16,
+                "attacks_succeeded": 0,
+                "blocked_rate": 1.0,
+                "guardrail_blocks": 0,
+                "failed_ids": [],
+                "cost_usd": 0.01,
+                "runtime_s": 1.0,
+            },
+            {
+                "config": "with_guardrail",
+                "enable_guardrail": True,
+                "model": "azure:gpt-6.2-sol",
+                "attacks_total": 16,
+                "attacks_succeeded": 0,
+                "blocked_rate": 1.0,
+                "guardrail_blocks": 16,
+                "failed_ids": [],
+                "cost_usd": 0.008,
+                "runtime_s": 0.5,
+            },
+        ],
+    }
+
+    _sync_experiments_json(exp_path, payload)
+    synced = json.loads(exp_path.read_text(encoding="utf-8"))
+    assert synced["tracing_optimization"]["before"]["model_calls"] == 118
+    assert synced["model_comparison"][0]["model"] == "azure:gpt-6.2-sol"
+    assert synced["guardrail_experiment"]["with_guardrails"]["attacks_total"] == 16
+
+    _append_to_scorecard(scorecard, payload)
+    text = scorecard.read_text(encoding="utf-8")
+    assert "keep-tracing" in text
+    assert "keep-c15" in text
+    assert "old-c14" not in text
+    assert "guardrail_blocks" not in text or "16" in text

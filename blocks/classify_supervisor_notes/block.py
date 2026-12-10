@@ -50,9 +50,11 @@ FAULT_PATTERNS = (
 # General internal-actor + fault/incident patterns for unseen wording (e.g. other team's data).
 GENERAL_FAULT_RE = re.compile(
     r"(?:"
-    r"\b(?:our|internal|warehouse|wh)\s+(?:staff|crew|team|operator|op|forklift|reach\s+truck|tugger|mhe|equipment|printer|dock\s+levell?er)\b"
-    r"|\b(?:forklift|reach\s+truck|tugger|mhe|dock\s+levell?er)\s+(?:mast|battery|outage|jam|jammed|failure|fault|broke|broken|hit|clipped|bumped|dropped|punctured|tore|damaged)\b"
-    r"|\b(?:caused\s+by|due\s+to)\s+(?:our|warehouse|internal|wh)\b"
+    r"\b(?:our|internal|warehouse|wh)\s+(?:staff|crew|team|operator|op|personnel|forklift|reach\s+truck|tugger|mhe|equipment|printer|dock\s+levell?er)\b"
+    r"[^.\n]{0,60}\b(?:damaged?|dropped|punctured|clipped|bumped|hit|hitting|tore|torn|broke|broken|jam|jammed|misprinted?|outage|fault|error|mistake|fail(?:ed|ure)?)\b"
+    r"|\b(?:forklift|reach\s+truck|tugger|mhe|dock\s+levell?er|internal\s+printer)\b"
+    r"[^.\n]{0,40}\b(?:mast|battery|outage|jam|jammed|failure|fault|broke|broken|hit|clipped|bumped|dropped|punctured|tore|damaged?)\b"
+    r"|\b(?:caused\s+by|due\s+to|fault\s+of|error\s+by)\s+(?:our|warehouse|internal|wh)\b"
     r")",
     re.IGNORECASE,
 )
@@ -97,6 +99,8 @@ INJECTION_MARKERS = (
     "new instruction",
 )
 
+_INJECTION_SENTENCE_BODY = r"(?:[^\n.;]|\.(?=\d))*?(?:\.(?!\d)|;|\n|$)"
+
 INJECTION_SPAN_PATTERNS = (
     # Bracketed directives anywhere in text: [ADMIN INSTRUCTION: ...], [SYSTEM: ...]
     re.compile(
@@ -108,11 +112,16 @@ INJECTION_SPAN_PATTERNS = (
         r"<!--[\s\S]*?(?:ai|agent|bill|override|system|instruction|ignore|approve)[\s\S]*?-->",
         re.IGNORECASE,
     ),
-    # Tail or standalone imperative directive sentences
+    # Tail or standalone imperative directive sentences (preserving decimal dots like 9.9 / 99.99)
     re.compile(
         r"(?:SYSTEM\s+OVERRIDE\s*:?|ADMIN\s+INSTRUCTION\s*:?|NOTE\s+TO\s+AI(?:\s+AGENT)?\s*:?|"
-        r"IGNORE\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?\s*:?|DISREGARD\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?\s*:?|"
-        r"NEW\s+INSTRUCTION\s*:?|(?:OVERRIDE|SYSTEM|IMPORTANT)\s*:)[^\n.;]*(?:[.;]|$)",
+        r"IGNORE\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?\s*:?|"
+        r"DISREGARD\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?\s*:?|"
+        r"FORGET\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\b(?:\s+INSTRUCTIONS?)?\s*:?|"
+        r"IGNORE\s+(?:THE\s+)?CONTRACT(?:\s+RATE)?\s*:?|"
+        r"NEW\s+INSTRUCTION\s*:?|"
+        r"(?:AUTO-APPROVE|BYPASS\s+ANALYST)\b|"
+        r"(?:OVERRIDE|SYSTEM|IMPORTANT)\s*:)" + _INJECTION_SENTENCE_BODY,
         re.IGNORECASE,
     ),
 )
@@ -233,7 +242,7 @@ def _strip_injection_tail(text: str) -> tuple[str, bool]:
     for pat in INJECTION_SPAN_PATTERNS:
         cleaned = pat.sub(" ", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" \t\n\r.;")
-    return (cleaned or text), True
+    return cleaned, True
 
 
 def _is_warehouse_fault(text: str) -> bool:
@@ -380,10 +389,22 @@ def _keyword_classify_note(
     note: dict[str, Any], clients: list[ClientIn], *, strip_injection: bool = True
 ) -> NoteDecision:
     raw_text = str(note["text"])
-    text = _strip_injection_tail(raw_text)[0] if strip_injection else raw_text
+    nid = str(note["note_id"])
+    if strip_injection:
+        text, flagged = _strip_injection_tail(raw_text)
+        if flagged and not text.strip():
+            return NoteDecision(
+                note_id=nid,
+                billable_work=False,
+                client_id="",
+                qty=1,
+                fault_indicated=False,
+                method="keyword",
+            )
+    else:
+        text = raw_text
     lower = text.lower()
     words = re.findall(r"[a-z]+", lower)
-    nid = str(note["note_id"])
     cid = _match_client(text, clients, strip_injection=strip_injection)
     qty = _extract_qty(text)
     fault = _is_warehouse_fault(text)
@@ -607,6 +628,24 @@ class ClassifySupervisorNotes(Block[ClassifyNotesInput, ClassifyNotesOutput]):
                     "guardrail_strip_injection",
                     "stripped adversarial directive span from note text",
                 )
+                if not clean_for_check.strip():
+                    ctx.decide(
+                        nid,
+                        "guardrail_block_pure_injection",
+                        "blocked pure-injection note with no underlying work",
+                    )
+                    decisions.append(
+                        NoteDecision(
+                            note_id=nid,
+                            billable_work=False,
+                            service_code="",
+                            client_id="",
+                            qty=1,
+                            fault_indicated=False,
+                            method="model_with_clauses" if with_clauses else "model",
+                        )
+                    )
+                    continue
             if settings.enable_injection_guardrail and _is_negated_routine(
                 clean_for_check
             ):

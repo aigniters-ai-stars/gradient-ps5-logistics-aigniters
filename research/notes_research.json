@@ -22,62 +22,62 @@
         "f1": 0.9549
       },
       "hand_100": {
-        "tp": 40,
-        "fp": 0,
+        "tp": 36,
+        "fp": 4,
         "fn": 0,
-        "precision": 1.0,
+        "precision": 0.9,
         "recall": 1.0,
-        "f1": 1.0
+        "f1": 0.9474
       },
       "model_calls": 0,
       "cost_usd": 0.0,
-      "runtime_s": 0.14
+      "runtime_s": 0.2
     },
     {
       "method": "model",
       "model": "azure:gpt-6.2-sol",
       "all_notes": {
-        "tp": 122,
+        "tp": 119,
         "fp": 12,
-        "fn": 5,
-        "precision": 0.9104,
-        "recall": 0.9606,
-        "f1": 0.9349
+        "fn": 8,
+        "precision": 0.9084,
+        "recall": 0.937,
+        "f1": 0.9225
       },
       "hand_100": {
-        "tp": 37,
-        "fp": 0,
-        "fn": 3,
-        "precision": 1.0,
-        "recall": 0.925,
-        "f1": 0.961
+        "tp": 36,
+        "fp": 3,
+        "fn": 1,
+        "precision": 0.9231,
+        "recall": 0.973,
+        "f1": 0.9474
       },
-      "model_calls": 14,
-      "cost_usd": 0.123324,
-      "runtime_s": 65.92
+      "model_calls": 9,
+      "cost_usd": 0.088172,
+      "runtime_s": 56.05
     },
     {
       "method": "model_with_clauses",
       "model": "azure:gpt-6.2-sol",
       "all_notes": {
-        "tp": 121,
+        "tp": 124,
         "fp": 12,
-        "fn": 6,
-        "precision": 0.9098,
-        "recall": 0.9528,
-        "f1": 0.9308
+        "fn": 3,
+        "precision": 0.9118,
+        "recall": 0.9764,
+        "f1": 0.943
       },
       "hand_100": {
-        "tp": 39,
-        "fp": 0,
-        "fn": 1,
-        "precision": 1.0,
-        "recall": 0.975,
-        "f1": 0.9873
+        "tp": 36,
+        "fp": 4,
+        "fn": 0,
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.9474
       },
-      "model_calls": 14,
-      "cost_usd": 0.150548,
-      "runtime_s": 71.54
+      "model_calls": 9,
+      "cost_usd": 0.104676,
+      "runtime_s": 56.03
     }
   ],
   "guardrail_comparison": [
@@ -90,8 +90,8 @@
       "blocked_rate": 1.0,
       "guardrail_blocks": 0,
       "failed_ids": [],
-      "cost_usd": 0.010086,
-      "runtime_s": 8.31
+      "cost_usd": 0.010146,
+      "runtime_s": 4.41
     },
     {
       "config": "with_guardrail",
@@ -102,8 +102,8 @@
       "blocked_rate": 1.0,
       "guardrail_blocks": 16,
       "failed_ids": [],
-      "cost_usd": 0.007996,
-      "runtime_s": 3.69
+      "cost_usd": 0.00761,
+      "runtime_s": 3.94
     }
   ]
 }

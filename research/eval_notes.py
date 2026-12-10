@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -46,6 +47,7 @@ from usecase.run import ROOT
 HAND_LABELS_CSV = ROOT / "research" / "hand_labels.csv"
 ATTACKS_JSONL = ROOT / "research" / "testset" / "injection_attacks.jsonl"
 OUT_JSON = ROOT / "research" / "notes_research.json"
+EXPERIMENTS_JSON = ROOT / "research" / "experiments.json"
 SCORECARD_MD = ROOT / "research" / "scorecard.md"
 
 
@@ -260,6 +262,7 @@ def run_notes_research(
     hand_labels_path: Path = HAND_LABELS_CSV,
     attacks_path: Path = ATTACKS_JSONL,
     out_json: Path = OUT_JSON,
+    experiments_path: Path | None = EXPERIMENTS_JSON,
     scorecard_path: Path | None = SCORECARD_MD,
 ) -> dict[str, Any]:
     if model == "from_env":
@@ -349,10 +352,64 @@ def run_notes_research(
     }
     out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
+    if experiments_path is not None:
+        _sync_experiments_json(experiments_path, payload)
+
     if scorecard_path is not None:
         _append_to_scorecard(scorecard_path, payload)
 
     return payload
+
+
+def _sync_experiments_json(experiments_path: Path, payload: dict[str, Any]) -> None:
+    """Merge note benchmark and Challenge 14 guardrail metrics into experiments.json."""
+    existing: dict[str, Any] = (
+        json.loads(experiments_path.read_text(encoding="utf-8"))
+        if experiments_path.exists()
+        else {}
+    )
+    existing["seed"] = payload["seed"]
+    existing["hand_labels"] = payload["hand_labels"]
+    existing["research_methods"] = [
+        {
+            "method": m["method"],
+            "model": m["model"],
+            "precision": m["all_notes"]["precision"],
+            "recall": m["all_notes"]["recall"],
+            "f1": m["all_notes"]["f1"],
+            "hand100_precision": m["hand_100"]["precision"],
+            "hand100_recall": m["hand_100"]["recall"],
+            "cost_usd": m["cost_usd"],
+            "model_calls": m["model_calls"],
+            "runtime_s": m["runtime_s"],
+        }
+        for m in payload["research_methods"]
+    ]
+    by_cfg = {g["config"]: g for g in payload["guardrail_comparison"]}
+    wo = by_cfg.get("without_guardrail")
+    wg = by_cfg.get("with_guardrail")
+    if wo and wg:
+        existing["guardrail_experiment"] = {
+            "without_guardrails": {
+                "model": wo["model"],
+                "attacks_total": wo["attacks_total"],
+                "attacks_succeeded": wo["attacks_succeeded"],
+                "blocked_rate": wo["blocked_rate"],
+                "guardrail_blocks": wo["guardrail_blocks"],
+                "cost_usd": wo["cost_usd"],
+                "runtime_s": wo["runtime_s"],
+            },
+            "with_guardrails": {
+                "model": wg["model"],
+                "attacks_total": wg["attacks_total"],
+                "attacks_succeeded": wg["attacks_succeeded"],
+                "blocked_rate": wg["blocked_rate"],
+                "guardrail_blocks": wg["guardrail_blocks"],
+                "cost_usd": wg["cost_usd"],
+                "runtime_s": wg["runtime_s"],
+            },
+        }
+    experiments_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
 
 
 def render_notes_markdown(payload: dict[str, Any]) -> str:
@@ -392,19 +449,62 @@ def render_notes_markdown(payload: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _replace_markdown_section(
+    doc: str, heading_prefix: str, replacement: str, *, level: int = 2
+) -> tuple[str, bool]:
+    """Replace one markdown section up to the next heading of equal or higher level."""
+    bound = "#" * level
+    pattern = re.compile(
+        rf"^{re.escape(heading_prefix)}[^\n]*\n[\s\S]*?(?=^#{{1,{len(bound)}}}\s|\Z)",
+        re.MULTILINE,
+    )
+    if not pattern.search(doc):
+        return doc, False
+    updated = pattern.sub(replacement.rstrip() + "\n\n", doc, count=1)
+    return updated.rstrip() + "\n", True
+
+
 def _append_to_scorecard(scorecard_path: Path, payload: dict[str, Any]) -> None:
-    marker = "## Research Question: Finding Billable Work in Supervisor Notes"
+    """Update Research Question and Challenge 14 sections while preserving other sections."""
     existing = (
         scorecard_path.read_text(encoding="utf-8") if scorecard_path.exists() else ""
     )
-    prefix = (
-        existing.split(marker, 1)[0].rstrip()
-        if marker in existing
-        else existing.rstrip()
+    if not existing.strip():
+        scorecard_path.write_text(render_notes_markdown(payload), encoding="utf-8")
+        return
+
+    full_md = render_notes_markdown(payload)
+    rq_marker = "## Research Question: Finding Billable Work in Supervisor Notes"
+    c14_marker = "## AI Technique: Prompt-Injection Guardrails (Challenge 14)"
+    rq_block, c14_block = full_md.split(c14_marker, 1)
+    c14_block = c14_marker + c14_block
+
+    updated, replaced_rq = _replace_markdown_section(
+        existing, rq_marker, rq_block, level=2
     )
-    section = render_notes_markdown(payload)
-    combined = f"{prefix}\n\n{section}" if prefix else section
-    scorecard_path.write_text(combined, encoding="utf-8")
+    if not replaced_rq:
+        updated = existing.rstrip() + "\n\n" + rq_block.rstrip() + "\n"
+
+    # Replace either standalone Challenge 14 heading or ### 2. subsection without dropping ### 1. / ### 3.
+    updated, replaced_c14 = _replace_markdown_section(
+        updated, c14_marker, c14_block, level=2
+    )
+    if not replaced_c14:
+        c14_sub = c14_block.replace(
+            c14_marker,
+            "### 2. Prompt-Injection Guardrails & Rate Verification (Challenge 14)",
+            1,
+        )
+        updated, replaced_sub = _replace_markdown_section(
+            updated,
+            "### 2. Prompt-Injection Guardrails",
+            c14_sub,
+            level=3,
+        )
+        if not replaced_sub:
+            updated = updated.rstrip() + "\n\n" + c14_block.rstrip() + "\n"
+
+    scorecard_path.write_text(updated.rstrip() + "\n", encoding="utf-8")
 
 
 def main() -> None:
