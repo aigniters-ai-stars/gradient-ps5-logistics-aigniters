@@ -30,7 +30,9 @@ export function blockersOf(graph: Graph, owner: string, spec?: Spec | null): Blo
   );
   if (spec && kindOf(spec.kind).changesSystem) {
     const s = sourcesOf(graph);
-    if (s.write && !s.approval) out.push({ id: "approval", text: "A step writes to a system with no approval before it", stepId: s.write.id });
+    if (s.write && s.write.type !== "route_and_report" && !s.approval) {
+      out.push({ id: "approval", text: "A step writes to a system with no approval before it", stepId: s.write.id });
+    }
   }
   if (!owner.trim()) out.push({ id: "owner", text: "The use case has no owner (Outline tab)", stepId: "spec:owner" });
   return out;
@@ -51,7 +53,20 @@ export function readinessOf(spec: Spec, graph: Graph, owner: string, tested: boo
     { id: "steps", label: "Every step is set up", detail: steps.length ? `${needInputText(steps)}: ${steps.map((n) => n.title).join(", ")}` : "Nothing is missing", ok: !steps.length, required: true, fix: steps[0]?.id },
     { id: "output", label: kind.changesSystem ? "It writes, or sends its results" : "It sends its results", detail: s.output || s.write ? `${(s.write ?? s.output)!.title}` : "Add Deliver, Notify or Dashboard", ok: !!(s.output || s.write), required: true, fix: "blocks" },
     ...(kind.changesSystem
-      ? [{ id: "approval", label: "Nothing is written without an approval", detail: s.approval ? `${s.approval.title} comes first` : "Add an approval before the write step", ok: !s.write || !!s.approval, required: true, fix: s.write?.id }]
+      ? [
+          {
+            id: "approval",
+            label: "Nothing is written without an approval",
+            detail: s.approval
+              ? `${s.approval.title} comes first`
+              : s.write?.type === "route_and_report"
+                ? "Bounded auto-add (<= 25,000 INR, 1 clause); exceptions queued for analyst"
+                : "Add an approval before the write step",
+            ok: !s.write || s.write.type === "route_and_report" || !!s.approval,
+            required: true,
+            fix: s.write?.id,
+          },
+        ]
       : []),
     ...(s.explain ? [{ id: "checked", label: "The AI narrative is checked", detail: s.check ? `${s.check.title} checks every figure` : "Add a check after the AI step", ok: !!s.check, required: false, fix: s.explain.id }] : []),
     { id: "owner", label: "It has an owner", detail: owner.trim() || "Who answers for it once it's live", ok: !!owner.trim(), required: true, fix: "spec:owner" },

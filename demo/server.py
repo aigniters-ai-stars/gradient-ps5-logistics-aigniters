@@ -142,20 +142,55 @@ def list_run_records(
     return items
 
 
+def _build_step_overrides(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Build validated per-step runtime setting overrides from an API /api/run payload."""
+    overrides: dict[str, dict[str, Any]] = {}
+
+    dock_hours = payload.get("default_free_dock_hours")
+    storage_days = payload.get("default_free_storage_days")
+    se_cfg: dict[str, Any] = {}
+    if isinstance(dock_hours, (int, float)) and not isinstance(dock_hours, bool) and dock_hours >= 0:
+        se_cfg["default_free_dock_hours"] = float(dock_hours)
+    if isinstance(storage_days, int) and not isinstance(storage_days, bool) and storage_days >= 0:
+        se_cfg["default_free_storage_days"] = storage_days
+    if se_cfg:
+        overrides["structured_events"] = se_cfg
+
+    note_method = payload.get("note_method")
+    if note_method in ("keyword", "model", "model_with_clauses"):
+        overrides["notes"] = {"note_method": note_method}
+
+    priced_cfg: dict[str, Any] = {}
+    if "use_agent" in payload:
+        priced_cfg["use_agent"] = bool(payload["use_agent"])
+    max_cases = payload.get("max_agent_cases")
+    if isinstance(max_cases, int) and not isinstance(max_cases, bool) and max_cases >= 0:
+        priced_cfg["max_agent_cases"] = max_cases
+    max_steps = payload.get("max_steps_per_case")
+    if isinstance(max_steps, int) and not isinstance(max_steps, bool) and max_steps >= 1:
+        priced_cfg["max_steps_per_case"] = max_steps
+    if priced_cfg:
+        overrides["priced"] = priced_cfg
+
+    route_cfg: dict[str, Any] = {}
+    if "currency" in payload and isinstance(payload["currency"], str):
+        cur = payload["currency"].strip().upper()[:8]
+        if cur:
+            route_cfg["currency"] = cur
+    limit_inr = payload.get("limit_override_inr")
+    if isinstance(limit_inr, (int, float)) and not isinstance(limit_inr, bool) and limit_inr > 0:
+        route_cfg["limit_override_inr"] = float(limit_inr)
+    if route_cfg:
+        overrides["route"] = route_cfg
+
+    return overrides
+
+
 def execute_pipeline(payload: dict[str, Any], root: Path = ROOT) -> dict[str, Any]:
     """Run the Statement 5 pipeline synchronously and return Studio-ready telemetry."""
     data_dir = resolve_safe_dataset(payload.get("data_dir"), root=root)
     dry_run = bool(payload.get("dry_run", True))
-    overrides: dict[str, dict[str, Any]] = {}
-    note_method = payload.get("note_method")
-    if note_method in ("keyword", "model", "model_with_clauses"):
-        overrides["notes"] = {"note_method": note_method}
-    if "use_agent" in payload:
-        overrides["priced"] = {"use_agent": bool(payload["use_agent"])}
-    if "currency" in payload and isinstance(payload["currency"], str):
-        cur = payload["currency"].strip().upper()[:8]
-        if cur:
-            overrides["route"] = {"currency": cur}
+    overrides = _build_step_overrides(payload)
 
     logs: list[str] = []
     with _RUN_LOCK:
@@ -252,13 +287,9 @@ def _snapshot_from_disk(root: Path) -> dict[str, Any] | None:
             cref = str(ln.get("clause_ref") or "")
             chg = float(ln.get("charge") or 0.0)
             by_client[cid] = round(by_client.get(cid, 0.0) + chg, 2)
-            by_clause[f"{cid}:{cref}"] = round(
-                by_clause.get(f"{cid}:{cref}", 0.0) + chg, 2
-            )
+            by_clause[f"{cid}:{cref}"] = round(by_clause.get(f"{cid}:{cref}", 0.0) + chg, 2)
         auto_inr = round(sum(float(ln.get("charge") or 0.0) for ln in auto_lines), 2)
-        analyst_inr = round(
-            sum(float(ln.get("charge") or 0.0) for ln in analyst_lines), 2
-        )
+        analyst_inr = round(sum(float(ln.get("charge") or 0.0) for ln in analyst_lines), 2)
         score_payload: dict[str, Any] | None = None
         if data_dir.is_dir() and key_path(data_dir).exists():
             sc = score_statement5(data_dir.name, results, load_key(data_dir))

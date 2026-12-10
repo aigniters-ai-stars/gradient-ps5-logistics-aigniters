@@ -4,7 +4,13 @@
  * via /api/run (demo/server.py); if the API server is unavailable, falls back cleanly to browser simulation.
  */
 import { useEffect, useRef, useState } from "react";
-import { runStatement5Pipeline } from "@/lib/backendApi";
+import {
+  fetchLatestLiveRun,
+  getBackendRuns,
+  runStatement5Pipeline,
+  type BackendStepResult,
+  type Statement5RunParams,
+} from "@/lib/backendApi";
 import { defOf, needsOf, runOrder, type FlowNode, type Graph, type StepKind } from "@/lib/flow";
 
 export type StepRunStatus = "queued" | "running" | "done" | "skipped";
@@ -32,7 +38,7 @@ export type TestRun = {
   live?: boolean;
 };
 
-const STATEMENT5_BLOCKS = new Set([
+export const STATEMENT5_BLOCKS = new Set([
   "load_logistics_kpi",
   "build_knowledge_graph",
   "parse_contract_rules",
@@ -41,6 +47,42 @@ const STATEMENT5_BLOCKS = new Set([
   "decide_and_price",
   "route_and_report",
 ]);
+
+export function isStatement5Graph(graph: Graph): boolean {
+  return graph.nodes.some((n) => STATEMENT5_BLOCKS.has(n.type));
+}
+
+export function buildStatement5Payload(graph: Graph): Statement5RunParams {
+  const byType = new Map(graph.nodes.map((n) => [n.type, n]));
+  const load = byType.get("load_logistics_kpi");
+  const structured = byType.get("find_structured_events");
+  const notes = byType.get("classify_supervisor_notes");
+  const priced = byType.get("decide_and_price");
+  const route = byType.get("route_and_report");
+
+  const payload: Statement5RunParams = {
+    data_dir: "data/out",
+    dry_run: true,
+    note_method: typeof notes?.config.note_method === "string" ? notes.config.note_method : "model",
+    currency: typeof route?.config.currency === "string" ? route.config.currency : "INR",
+  };
+  if (typeof structured?.config.default_free_dock_hours === "number") {
+    payload.default_free_dock_hours = structured.config.default_free_dock_hours;
+  }
+  if (typeof structured?.config.default_free_storage_days === "number") {
+    payload.default_free_storage_days = structured.config.default_free_storage_days;
+  }
+  if (typeof priced?.config.max_agent_cases === "number") {
+    payload.max_agent_cases = priced.config.max_agent_cases;
+  }
+  if (typeof priced?.config.max_steps_per_case === "number") {
+    payload.max_steps_per_case = priced.config.max_steps_per_case;
+  }
+  if (typeof load?.config.default_auto_add_limit_inr === "number" && load.config.default_auto_add_limit_inr > 0) {
+    payload.limit_override_inr = load.config.default_auto_add_limit_inr;
+  }
+  return payload;
+}
 
 /** A stable number from a step's id, so a step takes about the same time on every run */
 const hash = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
@@ -64,15 +106,61 @@ function skipReason(n: FlowNode, g: Graph): string | null {
   return needs.length ? needs[0].replace(/^Set: /, "Needs ").replace(/^Connect it to the flow$/, "Not connected") : null;
 }
 
+function mapBackendSteps(order: FlowNode[], g: Graph, backendSteps: BackendStepResult[]): { mapped: StepRun[]; clock: number; skipped: number } {
+  const byBlock = new Map(backendSteps.filter((bs) => bs.block).map((bs) => [bs.block!, bs]));
+  let clock = 0;
+  let skipped = 0;
+  const mapped: StepRun[] = order.map((s) => {
+    const reason = skipReason(s, g);
+    if (reason) {
+      if (defOf(s).kind !== "exception") skipped++;
+      return { id: s.id, title: s.title, kind: defOf(s).kind, status: "skipped", at: clock, ms: 0, reason };
+    }
+    const real = byBlock.get(s.type);
+    const rawMs = real ? (typeof real.ms === "number" ? real.ms : Math.round((real.seconds ?? 0) * 1000)) : durationOf(s);
+    const ms = Math.max(1, rawMs);
+    const at = clock;
+    clock += ms;
+    return { id: s.id, title: s.title, kind: defOf(s).kind, status: "done", at, ms };
+  });
+  return { mapped, clock, skipped };
+}
+
 export const fmtMs = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(2)}s`);
 
 export function useTestRuns(graph: Graph) {
   const [runs, setRuns] = useState<TestRun[]>([]);
   const timer = useRef<number | undefined>(undefined);
   const activeRun = useRef<number>(0);
+  const hydrated = useRef(false);
   /** The flow the last run ran on: once it changes, the canvas stops showing that run's results */
   const [ranOn, setRanOn] = useState<Graph | null>(null);
   useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  useEffect(() => {
+    if (hydrated.current || !isStatement5Graph(graph)) return;
+    hydrated.current = true;
+    void fetchLatestLiveRun().then(() => {
+      const persisted = getBackendRuns();
+      if (!persisted.length) return;
+      setRuns((existing) => {
+        if (existing.length > 0) return existing;
+        const order = runOrder(graph);
+        return persisted.map((br, idx) => {
+          const { mapped, clock, skipped } = mapBackendSteps(order, graph, br.steps ?? []);
+          const parsedTime = br.started_at ? Date.parse(br.started_at) : NaN;
+          return {
+            n: persisted.length - idx,
+            startedAt: Number.isFinite(parsedTime) ? parsedTime : Date.now() - idx * 60_000,
+            status: skipped ? "skipped" : "passed",
+            steps: mapped,
+            ms: clock,
+            live: true,
+          };
+        });
+      });
+    });
+  }, [graph]);
 
   const running = runs[0]?.status === "running";
 
@@ -91,32 +179,13 @@ export function useTestRuns(graph: Graph) {
       ...rs,
     ]);
 
-    const isStatement5 = order.some((s) => STATEMENT5_BLOCKS.has(s.type));
-    if (isStatement5) {
-      const notesNode = order.find((s) => s.type === "classify_supervisor_notes");
-      const routeNode = order.find((s) => s.type === "route_and_report");
-      const noteMethod = typeof notesNode?.config.note_method === "string" ? notesNode.config.note_method : "model";
-      const currency = typeof routeNode?.config.currency === "string" ? routeNode.config.currency : "INR";
-
+    if (isStatement5Graph(g)) {
+      const payload = buildStatement5Payload(g);
       update(n, (r) => ({ ...r, steps: r.steps.map((x) => ({ ...x, status: "running", at: 0 })) }));
-      void runStatement5Pipeline({ data_dir: "data/out", dry_run: true, note_method: noteMethod, currency }).then((liveRes) => {
+      void runStatement5Pipeline(payload).then((liveRes) => {
         if (activeRun.current !== n) return;
         if (liveRes && liveRes.status === "ok") {
-          const byBlock = new Map(liveRes.steps.filter((bs) => bs.block).map((bs) => [bs.block!, bs]));
-          let clock = 0;
-          let skipped = 0;
-          const mapped: StepRun[] = order.map((s) => {
-            const reason = skipReason(s, g);
-            if (reason) {
-              if (defOf(s).kind !== "exception") skipped++;
-              return { id: s.id, title: s.title, kind: defOf(s).kind, status: "skipped", at: clock, ms: 0, reason };
-            }
-            const real = byBlock.get(s.type);
-            const ms = real ? Math.max(1, real.ms) : durationOf(s);
-            const at = clock;
-            clock += ms;
-            return { id: s.id, title: s.title, kind: defOf(s).kind, status: "done", at, ms };
-          });
+          const { mapped, clock, skipped } = mapBackendSteps(order, g, liveRes.steps);
           update(n, (r) => ({ ...r, status: skipped ? "skipped" : "passed", steps: mapped, ms: clock, live: true }));
           return;
         }

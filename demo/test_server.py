@@ -9,8 +9,37 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from demo.server import describe_usecase, make_server, resolve_safe_dataset
+from demo.server import (
+    _build_step_overrides,
+    describe_usecase,
+    make_server,
+    resolve_safe_dataset,
+)
 from usecase.run import ROOT
+
+
+def test_build_step_overrides_filters_and_validates() -> None:
+    overrides = _build_step_overrides(
+        {
+            "note_method": "model_with_clauses",
+            "use_agent": False,
+            "max_agent_cases": 15,
+            "max_steps_per_case": 4,
+            "default_free_dock_hours": 3,
+            "default_free_storage_days": 10,
+            "currency": "usd",
+            "limit_override_inr": 30000,
+        }
+    )
+    assert overrides == {
+        "structured_events": {
+            "default_free_dock_hours": 3.0,
+            "default_free_storage_days": 10,
+        },
+        "notes": {"note_method": "model_with_clauses"},
+        "priced": {"use_agent": False, "max_agent_cases": 15, "max_steps_per_case": 4},
+        "route": {"currency": "USD", "limit_override_inr": 30000.0},
+    }
 
 
 def test_resolve_safe_dataset_rejects_traversal() -> None:

@@ -25,6 +25,15 @@ export type BackendLineSample = {
   evidence?: { source: string; id: string; quote?: string | null }[];
 };
 
+export type BackendRunSummary = {
+  run_id: string;
+  started_at?: string | null;
+  status?: string | null;
+  dry_run?: boolean | null;
+  data_dir?: string | null;
+  steps?: BackendStepResult[];
+};
+
 export type BackendScore = {
   planted_billable_events: number;
   planted_unbilled_value: number;
@@ -83,6 +92,7 @@ function readCachedRun(): LiveRunResponse | null {
 }
 
 let latestLiveRun: LiveRunResponse | null = readCachedRun();
+let latestBackendRuns: BackendRunSummary[] = [];
 const listeners = new Set<() => void>();
 
 export function setLatestLiveRun(run: LiveRunResponse | null): void {
@@ -100,11 +110,22 @@ export function getLatestLiveRun(): LiveRunResponse | null {
   return latestLiveRun;
 }
 
+export function getBackendRuns(): BackendRunSummary[] {
+  return latestBackendRuns;
+}
+
 export async function fetchLatestLiveRun(): Promise<LiveRunResponse | null> {
   try {
     const resp = await fetch("/api/latest");
     if (!resp.ok) return null;
-    const data = (await resp.json()) as { last_execute?: LiveRunResponse | null };
+    const data = (await resp.json()) as {
+      last_execute?: LiveRunResponse | null;
+      runs?: BackendRunSummary[];
+    };
+    if (Array.isArray(data?.runs)) {
+      latestBackendRuns = data.runs;
+      listeners.forEach((l) => l());
+    }
     if (data?.last_execute) {
       setLatestLiveRun(data.last_execute);
       return data.last_execute;
@@ -113,6 +134,16 @@ export async function fetchLatestLiveRun(): Promise<LiveRunResponse | null> {
   } catch {
     return null;
   }
+}
+
+export function useBackendRuns(): BackendRunSummary[] {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    getBackendRuns,
+  );
 }
 
 export function useLiveRun(): LiveRunResponse | null {
@@ -125,13 +156,20 @@ export function useLiveRun(): LiveRunResponse | null {
   );
 }
 
-export async function runStatement5Pipeline(params: {
+export type Statement5RunParams = {
   data_dir?: string;
   dry_run?: boolean;
   note_method?: string;
   use_agent?: boolean;
+  max_agent_cases?: number;
+  max_steps_per_case?: number;
+  default_free_dock_hours?: number;
+  default_free_storage_days?: number;
+  limit_override_inr?: number;
   currency?: string;
-}): Promise<LiveRunResponse | null> {
+};
+
+export async function runStatement5Pipeline(params: Statement5RunParams): Promise<LiveRunResponse | null> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 120_000);
   try {

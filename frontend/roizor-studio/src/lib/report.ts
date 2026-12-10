@@ -5,7 +5,7 @@
  * the same KPI and period, so the screen doesn't jump about – and the screen says so.
  */
 import { allSubjectAreas, areaOf, kindOf } from "@/data/taxonomy";
-import type { LiveRunResponse } from "@/lib/backendApi";
+import type { BackendRunSummary, LiveRunResponse } from "@/lib/backendApi";
 import { defOf, runOrder, type FlowNode, type Graph } from "@/lib/flow";
 import { kpisOf, type FlowKpi } from "@/lib/intake";
 import type { Spec } from "@/lib/spec";
@@ -134,7 +134,7 @@ const members: Record<string, string[]> = {
 
 export type Breakdown = { by: string; kpi: string; rows: { label: string; value: string; share: number; delta: string; direction: "up" | "down"; good: boolean }[] };
 
-function breakdownOf(by: string, k: KpiFigure, period: Period): Breakdown {
+function breakdownOf(by: string, k: KpiFigure, period: Period, moneySym = "£"): Breakdown {
   const labels = members[by.toLowerCase()] ?? ["A", "B", "C", "D"].map((x) => `${by} ${x}`);
   const raw = labels.map((l) => 0.3 + rand(`${by}${l}${period}`));
   const max = Math.max(...raw);
@@ -142,7 +142,7 @@ function breakdownOf(by: string, k: KpiFigure, period: Period): Breakdown {
     .map((label, i) => {
       const d = (rand(`${label}${k.name}${period}`) - 0.45) * 6;
       const good = lowerIsBetter(k.name) ? d < 0 : d >= 0;
-      return { label, value: fmtValue(k.unit === "money" ? raw[i] * 0.6e6 : k.unit === "pct" && !/vs /i.test(k.name) ? 10 + raw[i] * 40 : raw[i] * 5, k.unit, k.name), share: raw[i] / max, delta: `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}${k.unit === "pct" ? " pts" : "%"}`, direction: d >= 0 ? ("up" as const) : ("down" as const), good };
+      return { label, value: fmtValue(k.unit === "money" ? raw[i] * 0.6e6 : k.unit === "pct" && !/vs /i.test(k.name) ? 10 + raw[i] * 40 : raw[i] * 5, k.unit, k.name, moneySym), share: raw[i] / max, delta: `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}${k.unit === "pct" ? " pts" : "%"}`, direction: d >= 0 ? ("up" as const) : ("down" as const), good };
     })
     .sort((a, b) => b.share - a.share);
   return { by, kpi: k.name, rows };
@@ -162,8 +162,10 @@ export function sourcesOf(graph: Graph): Sources {
     shape: find((n) => ["breakdown", "aggregate"].includes(t(n)) || sub(n) === "aggregate"),
     compare: find((n) => t(n) === "compare" || sub(n) === "compare"),
     explain: find((n) => defOf(n).kind === "ai"),
-    // The check that holds the AI step to the data: the first one after it
-    check: on.slice(Math.max(0, on.findIndex((n) => defOf(n).kind === "ai"))).find((n) => defOf(n).kind === "check"),
+    // The check that holds the AI step to the data: prefer one after the AI step, else any active check on the flow
+    check:
+      on.slice(Math.max(0, on.findIndex((n) => defOf(n).kind === "ai"))).find((n) => defOf(n).kind === "check") ??
+      find((n) => defOf(n).kind === "check"),
     // What sends the results: a delivery first, the report render only when nothing sends it
     output: find((n) => ["deliver", "flag", "dashboard", "route_and_report"].includes(t(n))) ?? find((n) => t(n) === "render"),
     approval: find((n) => defOf(n).kind === "approval"),
@@ -235,23 +237,69 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
   const sym = spec.area === "logistics-billing" ? "₹" : "£";
   const kpis = kpisOf(spec).slice(0, 4).map((k) => figureOf(k, period, sym));
   const by = list(spec.values.breakdowns).length ? list(spec.values.breakdowns) : (area?.breakdowns ?? ["week"]);
-  const breakdowns = kpis[0] ? by.filter((b) => b !== "week").slice(0, 2).map((b) => breakdownOf(b, kpis[0], period)) : [];
+  const breakdowns = kpis[0] ? by.filter((b) => b !== "week").slice(0, 2).map((b) => breakdownOf(b, kpis[0], period, sym)) : [];
   const sources = sourcesOf(graph);
   const trigger = graph.nodes.find((n) => defOf(n).kind === "trigger");
   const compareLabel = str(spec.values.compare) && str(spec.values.compare) !== "No comparison" ? str(spec.values.compare) : "Period before";
+
+  const alignSeries = (k: KpiFigure, target: number): { series: number[]; compare: number[] } => {
+    if (target === 0) return { series: k.series.map(() => 0), compare: k.compare.map(() => 0) };
+    const lastVal = k.series[k.series.length - 1] || 1;
+    const factor = target / lastVal;
+    return {
+      series: k.series.map((v) => Math.max(0, v * factor)),
+      compare: k.compare.map((v) => Math.max(0, v * factor)),
+    };
+  };
 
   let recs = recommendationsOf(spec);
   if (liveRun && spec.area === "logistics-billing" && liveRun.route) {
     const rData = liveRun.route;
     const score = liveRun.score;
-    if (kpis[0] && score) {
-      kpis[0] = { ...kpis[0], value: `${(score.total_recovery_rate * 100).toFixed(1)}%`, delta: `INR ${Math.round(score.total_recovered_value).toLocaleString()}`, good: score.passed };
+    const recoveredInr = score?.total_recovered_value ?? rData.total_recovered_inr ?? 0;
+    const autoCount = score?.auto_added_lines ?? rData.auto_added_count ?? 0;
+    const analystCount = score?.analyst_lines ?? rData.analyst_count ?? 0;
+    const autoRatePct = score
+      ? score.auto_recovery_rate * 100
+      : ((rData.auto_added_inr ?? 0) / Math.max(1, recoveredInr)) * 100;
+    if (kpis[0]) {
+      const scaled = alignSeries(kpis[0], recoveredInr);
+      kpis[0] = {
+        ...kpis[0],
+        unit: "money",
+        value: fmtValue(recoveredInr, "money", kpis[0].name, "₹"),
+        delta: score ? `${(score.total_recovery_rate * 100).toFixed(1)}% recovery` : `${autoCount + analystCount} lines`,
+        good: score ? score.passed : recoveredInr > 0,
+        direction: "up",
+        series: scaled.series,
+        compare: scaled.compare,
+      };
     }
-    if (kpis[1] && score) {
-      kpis[1] = { ...kpis[1], value: `${(score.auto_recovery_rate * 100).toFixed(1)}%`, delta: `${score.auto_added_lines} lines`, good: true };
+    if (kpis[1]) {
+      const scaled = alignSeries(kpis[1], autoRatePct);
+      kpis[1] = {
+        ...kpis[1],
+        unit: "pct",
+        value: `${autoRatePct.toFixed(1)}%`,
+        delta: `${autoCount} auto lines`,
+        good: true,
+        direction: "up",
+        series: scaled.series,
+        compare: scaled.compare,
+      };
     }
     if (kpis[2] && score) {
-      kpis[2] = { ...kpis[2], value: `${score.double_billed_events}`, delta: "0 violations", good: score.double_billed_events === 0 };
+      const scaled = alignSeries(kpis[2], score.double_billed_events);
+      kpis[2] = {
+        ...kpis[2],
+        unit: "count",
+        value: String(score.double_billed_events),
+        delta: score.double_billed_events === 0 ? "0 violations" : `${score.double_billed_events} violations`,
+        good: score.double_billed_events === 0,
+        direction: score.double_billed_events === 0 ? "down" : "up",
+        series: scaled.series,
+        compare: scaled.compare,
+      };
     }
     if (rData.by_client && Object.keys(rData.by_client).length > 0 && kpis[0]) {
       const entries = Object.entries(rData.by_client).sort((a, b) => b[1] - a[1]);
@@ -261,12 +309,12 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
         breakdowns.length,
         {
           by: "client",
-          kpi: "Recovered revenue (INR)",
+          kpi: kpis[0].name,
           rows: entries.map(([cid, amt]) => ({
             label: cid,
-            value: `INR ${amt.toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
+            value: `₹${Math.round(amt).toLocaleString("en-IN")}`,
             share: amt / maxVal,
-            delta: `${Math.round((amt / Math.max(1, rData.total_recovered_inr ?? 1)) * 100)}%`,
+            delta: `${Math.round((amt / Math.max(1, recoveredInr)) * 100)}%`,
             direction: "up",
             good: true,
           })),
@@ -278,15 +326,19 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
         id: ln.event_ref,
         title: `${ln.client_id} · ${ln.service_code} (${ln.event_ref})`,
         detail: `Clause ${ln.clause_ref} · over auto-add threshold or ambiguous`,
-        impact: `INR ${ln.charge.toLocaleString()}`,
+        impact: `₹${Math.round(ln.charge).toLocaleString("en-IN")}`,
       }));
     }
   }
 
   const narrative: string[] = [];
-  if (liveRun && spec.area === "logistics-billing" && liveRun.score) {
+  if (liveRun && spec.area === "logistics-billing" && liveRun.route) {
+    const recoveredVal = liveRun.score?.total_recovered_value ?? liveRun.route.total_recovered_inr ?? 0;
+    const autoLines = liveRun.score?.auto_added_lines ?? liveRun.route.auto_added_count ?? 0;
+    const analystLines = liveRun.score?.analyst_lines ?? liveRun.route.analyst_count ?? 0;
+    const rateNote = liveRun.score ? ` (${(liveRun.score.total_recovery_rate * 100).toFixed(1)}%)` : "";
     narrative.push(
-      `Executed Statement 5 7-block pipeline on ${liveRun.data_dir}: recovered INR ${liveRun.score.total_recovered_value.toLocaleString()} (${(liveRun.score.total_recovery_rate * 100).toFixed(1)}%), auto-added ${liveRun.score.auto_added_lines} lines, queued ${liveRun.score.analyst_lines} exceptions for analyst review.`,
+      `Executed Statement 5 7-block pipeline on ${liveRun.data_dir}: recovered ₹${Math.round(recoveredVal).toLocaleString("en-IN")}${rateNote}, auto-added ${autoLines} lines, queued ${analystLines} exceptions for analyst review.`,
     );
   } else {
     const [a, b] = kpis;
@@ -329,8 +381,26 @@ export type SandboxRun = { id: string; slot: Date; status: "passed" | "held" | "
 
 /** Promoting to sandbox replays the flow on the last six scheduled slots' real data. Nothing is sent and nothing is
  *  written: each run shows what it would have done. Newest first */
-export function sandboxRunsOf(spec: Spec, graph: Graph, since: number | undefined): SandboxRun[] {
+export function sandboxRunsOf(
+  spec: Spec,
+  graph: Graph,
+  since: number | undefined,
+  backendRuns: BackendRunSummary[] = [],
+): SandboxRun[] {
   if (!since) return [];
+  if (spec.area === "logistics-billing" && backendRuns.length > 0) {
+    return backendRuns.slice(0, 6).map((br) => {
+      const ms = Math.round((br.steps ?? []).reduce((t, s) => t + (s.seconds ?? 0) * 1000, 0));
+      const parsed = br.started_at ? Date.parse(br.started_at) : NaN;
+      return {
+        id: br.run_id,
+        slot: new Date(Number.isFinite(parsed) ? parsed : since),
+        status: br.status === "ok" ? "passed" : "held",
+        ms: Math.max(1, ms),
+        note: `${br.dry_run ? "Dry run" : "Run"} on ${br.data_dir ?? "data/out"} (${br.run_id})`,
+      };
+    });
+  }
   const kind = kindOf(spec.kind);
   const sources = sourcesOf(graph);
   const r0 = reportOf(spec, graph, "week");
