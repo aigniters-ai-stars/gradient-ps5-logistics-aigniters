@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { areaOf, kindOf } from "@/data/taxonomy";
+import { useBackendRuns } from "@/lib/backendApi";
 import type { Graph } from "@/lib/flow";
 import { ActivityIcon, AlertIcon, ArrowRightIcon, FlaskIcon, PlayIcon, RocketIcon, ShieldCheckIcon } from "@/lib/icons";
 import { scheduleOf, stageOf } from "@/lib/lifecycle";
@@ -48,7 +49,8 @@ export function RunsView({ spec, graph, runs, running, onStart, onShowStep, onRe
   const kind = kindOf(spec.kind);
   const area = areaOf(spec.area);
   const subject = area?.subjectAreas.find((x) => x.id === spec.subjects[0])?.name;
-  const sandbox = sandboxRunsOf(spec, graph, spec.sandboxAt);
+  const backendRuns = useBackendRuns();
+  const sandbox = sandboxRunsOf(spec, graph, spec.sandboxAt, backendRuns);
   const schedule = scheduleOf(graph);
 
   // Oldest first, for the chart

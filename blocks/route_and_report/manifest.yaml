@@ -57,8 +57,10 @@ needs_approval: false
 settings:
   limit_override_inr:
     default: null
+    description: Optional positive threshold overriding inputs.auto_add_limit_inr.
   currency:
     default: INR
+    description: Display currency code used in audit decisions and markdown reports.
 use_case_types:
   - process_automation
   - decision_intelligence

@@ -12,17 +12,23 @@ not_for:
 inputs:
   - name: clients
     type: list[ClientIn]
+    description: Validated client records mapping client_id, name, and contract_file.
   - name: rules
     type: list[RuleIn]
+    description: Parsed contract billing rules (optional context for model_with_clauses mode).
 outputs:
   - name: candidates
     type: list[CandidateEvent]
+    description: Candidate extra-work events extracted from supervisor notes.
   - name: fault_notices
     type: list[FaultNotice]
+    description: Structured warehouse-fault notices blocking downstream billing.
   - name: note_decisions
     type: list[NoteDecision]
+    description: Per-note audit classification outcomes and guardrail reasons.
   - name: summary
     type: str
+    description: Human-readable count summary of note classification and faults.
 data_needed:
   - clean.supervisor_notes
 writes: []
@@ -33,10 +39,13 @@ settings:
     description: keyword, model, or model_with_clauses (falls back to keyword offline).
   batch_size:
     default: 20
+    description: Maximum number of filtered supervisor notes sent per model batch call.
   max_model_batches:
     default: 35
+    description: Cost-cap ceiling on total model batches executed per run.
   enable_injection_guardrail:
     default: true
+    description: Sanitize injection tails and verify numeric quantities against raw note text.
 use_case_types:
   - process_automation
   - analytics_automation

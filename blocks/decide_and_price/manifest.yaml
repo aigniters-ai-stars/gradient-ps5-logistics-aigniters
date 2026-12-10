@@ -14,27 +14,38 @@ not_for:
 inputs:
   - name: candidates
     type: list[CandidateIn]
+    description: Structured candidate billing events from task, dock, and storage logs.
   - name: note_candidates
     type: list[CandidateIn]
+    description: Unstructured candidate events extracted from warehouse supervisor notes.
   - name: rules
     type: list[RuleIn]
+    description: Parsed contract billing rules including base clauses and dated rate revisions.
   - name: fault_notices
     type: list[FaultNoticeIn]
+    description: Warehouse-fault notices indexed by pallet_id and trailer_id.
   - name: graph_data
     type: GraphFileDict
+    description: Knowledge Graph payload used by the Agent and contract_file evidence lookup.
 outputs:
   - name: decisions
     type: list[PricedDecision]
+    description: Final per-event billing/rejection decisions with matched_clause_count and evidence.
   - name: billable_count
     type: int
+    description: Count of candidate groups adjudicated as billable.
   - name: rejected_count
     type: int
+    description: Count of candidate groups rejected (already_billed, warehouse_fault, excluded_client).
   - name: agent_cases_used
     type: int
+    description: Number of ambiguous or injection-flagged events routed through the Agent loop.
   - name: agent_fallback_count
     type: int
+    description: Count of Agent cases that fell back cleanly to deterministic rule adjudication.
   - name: summary
     type: str
+    description: Human-readable count summary of billable, rejected, and agent decisions.
 data_needed:
   - clean.invoice_lines
   - clean.task_log
@@ -45,20 +56,26 @@ needs_approval: false
 settings:
   use_agent:
     default: true
+    description: Enable the tool-using Agent loop for injection-flagged or multi-clause events.
   max_agent_cases:
     default: 30
+    description: Maximum number of Agent invocations permitted per pipeline run.
   max_steps_per_case:
     default: 5
+    description: Maximum tool/reasoning steps allowed per Agent invocation.
   skip_clear_faults_in_agent:
     default: true
+    description: Resolve unambiguous single-clause warehouse faults deterministically without calling the Agent.
   contracts_folder:
     default: contracts
+    description: Fallback contract folder used when contract_file metadata is unavailable.
   source_files:
     default:
       task: task_log.csv
       dock: dock_events.csv
       storage: storage.csv
       note: supervisor_notes.csv
+    description: Mapping from candidate source_type to source filename used in evidence citations.
 use_case_types:
   - process_automation
   - decision_intelligence

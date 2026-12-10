@@ -70,10 +70,11 @@ export function draftFromText(text: string): { kind: KindId; area: string | null
         ? "decision"
         : "analytics";
   const area =
+    (has(q, /\b(3pl|logistics|warehouse|detention|cross-?dock|xdock|unbilled|storage|relabel|restack|shrink|contract)/) && "logistics-billing") ||
     (has(q, /\b(campaign|roas|cac|ad spend|marketing|email|open rate|bounce|traffic|loyalty|social|promo)/) && "marketing") ||
     (has(q, /\b(stock|sell-?through|cover|transfer|markdown|merchandis|assortment)/) && "merchandising") ||
     (has(q, /\b(margin|p&l|finance|revenue|payment|budget variance)/) && "finance") ||
-    (has(q, /\b(inventory|supply|replenish|re-?order|warehouse)/) && "inventory") ||
+    (has(q, /\b(inventory|supply|replenish|re-?order)/) && "inventory") ||
     (has(q, /\b(price|pricing)/) && "pricing") ||
     (has(q, /\b(store ops|footfall|staffing|shift)/) && "stores") ||
     (has(q, /\b(e-?commerce|online|checkout|cart)/) && "ecommerce") ||

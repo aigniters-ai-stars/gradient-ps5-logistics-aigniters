@@ -18,7 +18,7 @@ import { defOf, kindLabel, kindTone, needsOf, runOrder, type Graph } from "@/lib
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, ClockIcon, CodeIcon, ListChecksIcon, PlayIcon, SkipIcon, XIcon, ZapIcon } from "@/lib/icons";
 import { kpisOf } from "@/lib/intake";
 import type { Spec } from "@/lib/spec";
-import { fmtMs, type StepRun, type TestRun } from "@/lib/useTestRuns";
+import { buildStatement5Payload, fmtMs, isStatement5Graph, type StepRun, type TestRun } from "@/lib/useTestRuns";
 import { Icon } from "./Icon";
 
 export type RunTab = "payload" | "triggers" | "errors" | "timeline" | "runs";
@@ -27,6 +27,17 @@ const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit
 
 /** The sample data a test run starts with, from the trigger's settings and the use case's KPIs */
 function samplePayload(graph: Graph, title: string, kpis: string[]) {
+  if (isStatement5Graph(graph)) {
+    return JSON.stringify(
+      {
+        use_case: title,
+        ...buildStatement5Payload(graph),
+        kpis,
+      },
+      null,
+      2,
+    );
+  }
   const trigger = graph.nodes.find((n) => defOf(n).kind === "trigger");
   const when = trigger?.config.when;
   return JSON.stringify(
@@ -177,9 +188,13 @@ export function RunPanel({ graph, title, spec, runs, running, onStart, onShowSte
       <ScrollArea className="runpanel__body" fade>
         {tab === "payload" && (
           <div className="runpanel__pad">
-            <p className="muted small runpanel__label">Test payload</p>
+            <p className="muted small runpanel__label">{isStatement5Graph(graph) ? "Statement 5 API payload" : "Test payload"}</p>
             <CodeBlock code={samplePayload(graph, title, kpisOf(spec).map((k) => k.id))} language="json" copyable />
-            <p className="muted small">Test runs use this sample data. Nothing is read from or written to your systems.</p>
+            <p className="muted small">
+              {isStatement5Graph(graph)
+                ? "Sent to POST /api/run using your step settings in outbox dry-run mode."
+                : "Test runs use this sample data. Nothing is read from or written to your systems."}
+            </p>
           </div>
         )}
 

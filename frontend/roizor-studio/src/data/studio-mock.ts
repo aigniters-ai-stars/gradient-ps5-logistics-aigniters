@@ -289,6 +289,80 @@ for (const area of allSubjectAreas)
   for (const b of area.blocks)
     blockTypes[b.id] = { type: b.id, kind: subjectBlockKinds[b.type], title: b.name, description: b.description, icon: subjectIcon[b.type], fields: subjectFields(b, area) };
 
+/* Rich settings & field definitions for Statement 5 (3PL Logistics Billing) 7-block architecture */
+blockTypes.load_logistics_kpi = {
+  type: "load_logistics_kpi",
+  kind: "automated",
+  title: "Load Logistics KPIs",
+  description: "Normalizes CSVs into DuckDB clean.* and operational kpi.* tables",
+  icon: DatabaseIcon,
+  fields: [
+    { key: "default_as_of_date", label: "As-of date", type: "text", required: true, placeholder: "2026-12-01" },
+    { key: "default_auto_add_limit_inr", label: "Default auto-add limit (INR)", type: "number", unit: "INR", min: 0, step: 500 },
+  ],
+};
+blockTypes.build_knowledge_graph = {
+  type: "build_knowledge_graph",
+  kind: "automated",
+  title: "Build Knowledge Graph",
+  description: "Builds client, warehouse, contract, clause, and revision graph edges",
+  icon: GitMergeIcon,
+  fields: [{ key: "contracts_folder", label: "Contracts folder", type: "text", required: true, placeholder: "contracts" }],
+};
+blockTypes.parse_contract_rules = {
+  type: "parse_contract_rules",
+  kind: "automated",
+  title: "Parse Contract Rules",
+  description: "Parses markdown tables, prose, and §n.m rate revisions into BillingRules",
+  icon: FileTextIcon,
+  fields: [{ key: "contracts_folder", label: "Contracts folder", type: "text", required: true, placeholder: "contracts" }],
+};
+blockTypes.find_structured_events = {
+  type: "find_structured_events",
+  kind: "check",
+  title: "Find Structured Events",
+  description: "Deterministically detects billable task, dock-detention, and storage events",
+  icon: ListChecksIcon,
+  fields: [
+    { key: "default_free_dock_hours", label: "Default free dock hours", type: "number", unit: "hrs", min: 0, max: 12, step: 1 },
+    { key: "default_free_storage_days", label: "Default free storage days", type: "number", unit: "days", min: 0, max: 60, step: 1 },
+  ],
+};
+blockTypes.classify_supervisor_notes = {
+  type: "classify_supervisor_notes",
+  kind: "ai",
+  title: "Classify Supervisor Notes",
+  description: "Extracts unbilled note work & faults with prompt-injection guardrails",
+  icon: SparklesIcon,
+  fields: [
+    { key: "note_method", label: "Note method", type: "select", options: ["model", "model_with_clauses", "keyword"], required: true },
+    { key: "batch_size", label: "Batch size", type: "number", unit: "notes", min: 1, max: 50, step: 5 },
+  ],
+};
+blockTypes.decide_and_price = {
+  type: "decide_and_price",
+  kind: "ai",
+  title: "Decide and Price",
+  description: "Deduplicates events, blocks faults/billed refs, applies revisions, runs Agent",
+  icon: ShieldCheckIcon,
+  fields: [
+    { key: "max_agent_cases", label: "Max agent cases", type: "number", unit: "cases", min: 0, max: 100, step: 5 },
+    { key: "max_steps_per_case", label: "Max steps per case", type: "number", unit: "steps", min: 1, max: 10, step: 1 },
+  ],
+};
+blockTypes.route_and_report = {
+  type: "route_and_report",
+  kind: "automated",
+  title: "Route and Report",
+  description: "Enforces limit <= 25,000 INR, routes exceptions, writes KPI & outbox reports",
+  icon: InboxIcon,
+  fields: [
+    { key: "currency", label: "Currency", type: "select", options: ["INR", "USD", "AED"], required: true },
+    { key: "target", label: "Target system", type: "select", options: ["Outbox", "ERP"], required: true },
+    { key: "dryRun", label: "Mode", type: "select", options: ["Dry run first", "Write for real"] },
+  ],
+};
+
 export type PaletteGroup = { id: string; title: string; types: string[] };
 
 /** The library: blocks grouped under a heading */
@@ -397,6 +471,13 @@ export const outputExamples: Record<string, Record<string, [string, unknown]>> =
   deliver: { sent_to: ["array<string>", ["finance@company.com"]], sent: ["boolean", true] },
   flag: { channel: ["string", "Email"], sent: ["boolean", true] },
   dashboard: { url: ["string", "https://studio.roizor.com/d/weekly-margin"] },
+  load_logistics_kpi: { tasks: ["number", 150000], docks: ["number", 20000], storage: ["number", 7500], auto_add_limit_inr: ["number", 25000] },
+  build_knowledge_graph: { node_count: ["number", 132], edge_count: ["number", 338] },
+  parse_contract_rules: { rules: ["number", 108], repaired_count: ["number", 0], failed_clauses: ["array<string>", []] },
+  find_structured_events: { candidates: ["number", 379], tasks: ["number", 185], docks: ["number", 123], storage: ["number", 71] },
+  classify_supervisor_notes: { billable_notes: ["number", 139], fault_notices: ["number", 20] },
+  decide_and_price: { billable_count: ["number", 400], rejected_count: ["number", 92] },
+  route_and_report: { auto_added_count: ["number", 379], analyst_count: ["number", 21], total_recovered_inr: ["number", 2861130] },
 };
 
 /* ---------- The use case ---------- */

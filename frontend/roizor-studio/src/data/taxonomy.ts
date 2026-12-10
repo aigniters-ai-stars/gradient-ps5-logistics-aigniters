@@ -342,6 +342,49 @@ export const businessAreas: BusinessArea[] = [
     ],
   },
   { id: "workforce", name: "Workforce", icon: UsersIcon, approverRole: "HR business partner", subjectAreas: [] },
+  {
+    id: "logistics-billing",
+    name: "3PL Contract Billing",
+    icon: TruckIcon,
+    approverRole: "Billing analyst",
+    breakdowns: ["client", "clause", "warehouse"],
+    subjectAreas: [
+      {
+        id: "logistics-ops",
+        name: "Warehouse operations & KPIs",
+        icon: WarehouseIcon,
+        goldTables: ["clean.task_log", "clean.dock_events", "clean.storage"],
+        kpis: ["Unbilled revenue recovered", "Auto-added recovery share", "Double-billed events"],
+        blocks: [
+          sb("load_logistics_kpi", "Load Logistics KPIs", "read", "Normalize raw CSVs into clean.* & operational kpi.* tables"),
+          sb("find_structured_events", "Find Structured Events", "check", "Detect billable task, dock-detention, and over-stay storage candidates"),
+          sb("classify_supervisor_notes", "Classify Supervisor Notes", "ai", "Extract extra work, warehouse faults, and guard prompt injections"),
+        ],
+      },
+      {
+        id: "contract-knowledge",
+        name: "Contracts & knowledge graph",
+        icon: PackageIcon,
+        goldTables: ["clean.contract_rules", "documents:contracts"],
+        kpis: ["Contract clause coverage", "Rule parse accuracy"],
+        blocks: [
+          sb("build_knowledge_graph", "Build Knowledge Graph", "aggregate", "Link clients, warehouses, contracts, clauses, and revisions"),
+          sb("parse_contract_rules", "Parse Contract Rules", "read", "Parse varied markdown rate cards & §n.m revisions into BillingRules"),
+        ],
+      },
+      {
+        id: "billing-adjudication",
+        name: "Adjudication & revenue recovery",
+        icon: WalletIcon,
+        goldTables: ["clean.invoice_lines", "kpi.recovered_revenue_by_client", "kpi.recovered_revenue_by_clause"],
+        kpis: ["Auto-added accuracy", "Non-billable line rate"],
+        blocks: [
+          sb("decide_and_price", "Decide and Price", "ai", "Deduplicate events, block faults/billed refs, apply revisions, run Agent"),
+          sb("route_and_report", "Route and Report", "deliver", "Enforce ₹25,000 limit, route exceptions to analyst, write outbox reports"),
+        ],
+      },
+    ],
+  },
 ];
 
 export const areaOf = (id: string | null | undefined) => businessAreas.find((a) => a.id === id) ?? null;
@@ -477,5 +520,34 @@ export const templates: Template[] = [
       { id: "write", type: "outbox", column: 4, y: 40, config: { target: "Outbox", dryRun: "Dry run first" } },
     ],
     edges: chain("trigger", "read", "agg", "opt", "fatigue", "approve", "write"),
+  },
+  {
+    id: "logistics-unbilled-recovery",
+    title: "3PL unbilled extra-work billing (Statement 5)",
+    description: "7-block pipeline: loads warehouse KPIs, builds the contract graph, detects structured & note events, adjudicates with an Agent fallback, and routes lines <= 25,000 INR to auto_added or analyst.",
+    kind: "process-automation",
+    area: "logistics-billing",
+    subjectAreas: ["logistics-ops", "contract-knowledge", "billing-adjudication"],
+    steps: [
+      { id: "trigger", type: "trigger", column: 0, y: 40, config: { when: "On demand" } },
+      { id: "load", type: "load_logistics_kpi", column: 1, y: 40, config: { default_as_of_date: "2026-12-01", default_auto_add_limit_inr: 25000 } },
+      { id: "graph", type: "build_knowledge_graph", column: 1, y: 260, config: { contracts_folder: "contracts" } },
+      { id: "contracts", type: "parse_contract_rules", column: 1, y: 480, config: { contracts_folder: "contracts" } },
+      { id: "structured_events", type: "find_structured_events", column: 2, y: 40, config: { default_free_dock_hours: 2, default_free_storage_days: 14 } },
+      { id: "notes", type: "classify_supervisor_notes", column: 2, y: 260, config: { note_method: "model", batch_size: 20 } },
+      { id: "priced", type: "decide_and_price", column: 2, y: 480, config: { max_agent_cases: 30, max_steps_per_case: 5 } },
+      { id: "route", type: "route_and_report", column: 4, y: 40, config: { currency: "INR", target: "Outbox", dryRun: "Dry run first" } },
+    ],
+    edges: [
+      ["trigger", "load"],
+      ["load", "graph"],
+      ["load", "contracts"],
+      ["contracts", "structured_events"],
+      ["contracts", "notes"],
+      ["structured_events", "priced"],
+      ["notes", "priced"],
+      ["graph", "priced"],
+      ["priced", "route"],
+    ],
   },
 ];

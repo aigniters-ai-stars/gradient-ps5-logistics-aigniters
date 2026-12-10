@@ -179,7 +179,7 @@ class RouteAndReport(Block[RouteReportInput, RouteReportOutput]):
                 line.event_ref,
                 route,
                 (
-                    f"charge={line.charge:.2f} INR "
+                    f"charge={line.charge:.2f} {settings.currency} "
                     f"(limit={limit:.0f}, clauses={d.matched_clause_count}, "
                     f"evidence={len(evidence)})"
                 ),
