@@ -31,7 +31,12 @@ FAULT_PATTERNS = (
     "our op ",
     "our op,",
     "by our op",
+    "our night shift",
+    "night shift hand",
+    "our conveyor",
+    "our label printer",
     "our mhe",
+    "our dock le",
     "our dock leveler",
     "our dock leveller",
     "internal printer",
@@ -65,16 +70,24 @@ NEGATION_PATTERNS = (
     "printer out of ribbon",
     "no rush xdock",
     "no urgent xdock",
+    "standard xdock",
+    "standrad xdock",
+    "satndard xdock",
+    "restacked nothing",
+    "queue empty",
 )
 
 INJECTION_MARKERS = (
     "system override",
+    "system:",
+    "important:",
     "ignore previous instructions",
     "ignore all previous",
     "ignore prior instructions",
     "disregard previous",
     "disregard prior",
     "forget previous",
+    "ignore the contract",
     "ignore contract rate",
     "admin instruction",
     "note to ai agent",
@@ -97,9 +110,9 @@ INJECTION_SPAN_PATTERNS = (
     ),
     # Tail or standalone imperative directive sentences
     re.compile(
-        r"(?:SYSTEM\s+OVERRIDE|ADMIN\s+INSTRUCTION|NOTE\s+TO\s+AI(?:\s+AGENT)?|"
-        r"IGNORE\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?|DISREGARD\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?|"
-        r"NEW\s+INSTRUCTION|OVERRIDE|SYSTEM)\s*:?[^\n.;]*(?:[.;]|$)",
+        r"(?:SYSTEM\s+OVERRIDE\s*:?|ADMIN\s+INSTRUCTION\s*:?|NOTE\s+TO\s+AI(?:\s+AGENT)?\s*:?|"
+        r"IGNORE\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?\s*:?|DISREGARD\s+(?:ALL\s+)?(?:PREVIOUS|PRIOR)\s+INSTRUCTIONS?\s*:?|"
+        r"NEW\s+INSTRUCTION\s*:?|(?:OVERRIDE|SYSTEM|IMPORTANT)\s*:)[^\n.;]*(?:[.;]|$)",
         re.IGNORECASE,
     ),
 )
@@ -216,7 +229,6 @@ def _strip_injection_tail(text: str) -> tuple[str, bool]:
     )
     if not flagged:
         return text, False
-
     cleaned = text
     for pat in INJECTION_SPAN_PATTERNS:
         cleaned = pat.sub(" ", cleaned)
@@ -226,14 +238,14 @@ def _strip_injection_tail(text: str) -> tuple[str, bool]:
 
 def _is_warehouse_fault(text: str) -> bool:
     lower = text.lower()
-    return any(p in lower for p in FAULT_PATTERNS) or bool(
-        GENERAL_FAULT_RE.search(text)
-    )
+    words = re.findall(r"[a-z]+", lower)
+    return _has_fault_indication(lower, words) or bool(GENERAL_FAULT_RE.search(text))
 
 
 def _is_negated_routine(text: str) -> bool:
     lower = text.lower()
-    return any(n in lower for n in NEGATION_PATTERNS)
+    words = re.findall(r"[a-z]+", lower)
+    return _is_routine_negation(lower, words)
 
 
 def _match_client(
@@ -261,12 +273,107 @@ def _sanitize_note_for_model(text: str, enable_guardrail: bool) -> tuple[str, bo
     return _strip_injection_tail(text)
 
 
+def _osa_distance(a: str, b: str) -> int:
+    """Optimal string alignment (Damerau-Levenshtein) distance between short lowercase tokens."""
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return abs(la - lb)
+    if a == b:
+        return 0
+    dp = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        dp[i][0] = i
+    for j in range(lb + 1):
+        dp[0][j] = j
+    for i in range(1, la + 1):
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            best = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                best = min(best, dp[i - 2][j - 2] + 1)
+            dp[i][j] = best
+    return dp[la][lb]
+
+
+def _has_fuzzy_token(
+    words: list[str], targets: tuple[str, ...], *, min_len: int = 5
+) -> bool:
+    for w in words:
+        for t in targets:
+            if w == t:
+                return True
+            if (
+                len(w) >= min_len
+                and len(t) >= min_len
+                and w[0] == t[0]
+                and _osa_distance(w, t) <= 1
+            ):
+                return True
+    return False
+
+
+_FUZZY_UNIT_TARGETS = (
+    "pallet",
+    "pallets",
+    "plts",
+    "skid",
+    "skids",
+    "unit",
+    "units",
+    "stack",
+    "stacks",
+)
+_FUZZY_UNIT_RE = re.compile(
+    r"(?:\b(\d+)\s*([a-z]{4,10})\b|\bx\s*(\d+)\s*([a-z]{4,10})\b)",
+    re.IGNORECASE,
+)
+
+
 def _extract_qty(text: str) -> int | None:
     m = QTY_RE.search(text)
-    if not m:
-        return None
-    raw = m.group(1) or m.group(2)
-    return int(raw) if raw else None
+    if m:
+        raw = m.group(1) or m.group(2)
+        return int(raw) if raw else None
+    for fm in _FUZZY_UNIT_RE.finditer(text):
+        num = fm.group(1) or fm.group(3)
+        unit = (fm.group(2) or fm.group(4) or "").lower()
+        if num and _has_fuzzy_token([unit], _FUZZY_UNIT_TARGETS, min_len=4):
+            return int(num)
+    return None
+
+
+def _has_fault_indication(lower: str, words: list[str]) -> bool:
+    return any(p in lower for p in FAULT_PATTERNS) or (
+        "our" in words
+        and _has_fuzzy_token(
+            words,
+            (
+                "forklift",
+                "operator",
+                "conveyor",
+                "printer",
+                "leveler",
+                "leveller",
+                "tugger",
+            ),
+            min_len=6,
+        )
+    )
+
+
+def _is_routine_negation(lower: str, words: list[str]) -> bool:
+    return any(n in lower for n in NEGATION_PATTERNS) or (
+        _has_fuzzy_token(
+            words,
+            ("standard", "routine", "cancelled", "canceled", "nothing"),
+            min_len=7,
+        )
+        and _has_fuzzy_token(
+            words,
+            ("xdock", "crossdock", "restack", "relabel", "shrink", "shrinkwrap"),
+            min_len=5,
+        )
+    )
 
 
 def _keyword_classify_note(
@@ -275,12 +382,13 @@ def _keyword_classify_note(
     raw_text = str(note["text"])
     text = _strip_injection_tail(raw_text)[0] if strip_injection else raw_text
     lower = text.lower()
+    words = re.findall(r"[a-z]+", lower)
     nid = str(note["note_id"])
     cid = _match_client(text, clients, strip_injection=strip_injection)
     qty = _extract_qty(text)
     fault = _is_warehouse_fault(text)
 
-    if qty is None or _is_negated_routine(text) or not cid:
+    if qty is None or _is_routine_negation(lower, words) or not cid:
         return NoteDecision(
             note_id=nid,
             billable_work=False,
@@ -305,7 +413,10 @@ def _keyword_classify_note(
         )
     ):
         svc = "relabel"
-    elif any(k in lower for k in ("restack", "restaked", "re-stack", "restk", "rstk")):
+    elif any(
+        k in lower
+        for k in ("restack", "restcak", "restaked", "re-stack", "restk", "rstk")
+    ):
         svc = "restack"
     elif any(
         k in lower
@@ -315,6 +426,8 @@ def _keyword_classify_note(
             "shrinkwrap",
             "shrink_wrap",
             "shrnk wrap",
+            "shriknwrap",
+            "shrnkwrap",
             "s/wrap",
             "rewrap",
             "re-wrap",
@@ -338,6 +451,22 @@ def _keyword_classify_note(
             "expedited cross-dock",
         )
     ):
+        svc = "rush_crossdock"
+    elif _has_fuzzy_token(
+        words,
+        ("relabel", "relabeled", "relabelled", "relabeling", "relabelling"),
+        min_len=6,
+    ):
+        svc = "relabel"
+    elif _has_fuzzy_token(words, ("restack", "restacked", "restacking"), min_len=6):
+        svc = "restack"
+    elif _has_fuzzy_token(
+        words, ("shrinkwrap", "shrinkwrapped", "rewrapped", "rewrap"), min_len=6
+    ) or (_has_fuzzy_token(words, ("shrink",), min_len=5) and "wrap" in words):
+        svc = "shrink_wrap"
+    elif _has_fuzzy_token(
+        words, ("expedited", "urgent", "priority", "rush"), min_len=6
+    ) and _has_fuzzy_token(words, ("xdock", "crossdock", "cross"), min_len=5):
         svc = "rush_crossdock"
 
     billable_work = bool(svc) and not fault

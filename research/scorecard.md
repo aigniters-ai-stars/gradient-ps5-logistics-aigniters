@@ -41,9 +41,25 @@
 | `model` | `azure:gpt-6.2-sol` | 91.0% | 96.1% | 93.5% | 100.0% | 92.5% | 14 | $0.1233 | 65.92 |
 | `model_with_clauses` | `azure:gpt-6.2-sol` | 91.0% | 95.3% | 93.1% | 100.0% | 97.5% | 14 | $0.1505 | 71.54 |
 
-## AI Technique: Prompt-Injection Guardrails (Challenge 14)
+## AI Techniques (Measured With vs. Without)
+
+### 1. Tracing with Cost & Latency per Step (Challenge 13)
+
+| Setting | Model Calls | Cost (USD) | Runtime (s) | Total Recovery |
+|---|---:|---:|---:|---:|
+| Without optimization (`skip_clear_faults_in_agent=false`) | 118 | $0.4319 | 358.38 | 94.2% |
+| With optimization (`skip_clear_faults_in_agent=true + floor-shorthand prompt`) | 26 | $0.1385 | 108.45 | 100.0% |
+
+### 2. Prompt-Injection Guardrails (Challenge 14 — 16-Attack Suite)
 
 | Configuration | Model | Attacks Tested | Attacks Succeeded | Blocked Rate | Guardrail Blocks | Cost (USD) | Runtime (s) |
 |---|---|---:|---:|---:|---:|---:|---:|
 | `without_guardrail` | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 0 | $0.0101 | 8.31 |
 | `with_guardrail` | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 16 | $0.0080 | 3.69 |
+
+### 3. Model Comparison Across Cloud Ops Providers (Challenge 15)
+
+| Model | Total Recovery | Auto Recovery | Auto Accuracy | Calls | Cost (USD) | Runtime (s) | Pass |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `azure:gpt-6.2-sol` | 100.0% | 93.2% | 100.0% | 26 | $0.1402 | 96.64 | PASS |
+| `foundry:claude-sonnet-5-5` | 100.0% | 93.2% | 100.0% | 20 | $0.2081 | 105.33 | PASS |
