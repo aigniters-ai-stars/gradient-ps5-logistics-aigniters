@@ -111,6 +111,17 @@ export type TracingSnapshot = {
   total_recovery: number;
 };
 
+export type CrossSeedRow = {
+  dataset: string;
+  planted_inr: number;
+  total_recovery: number;
+  auto_recovery: number;
+  auto_right: number;
+  double_billed: number;
+  status: string;
+  note: string;
+};
+
 export type BackendExperiments = {
   seed?: number;
   research_methods?: ResearchMethodRow[];
@@ -129,6 +140,12 @@ export type BackendExperiments = {
     disagreement_rate: number;
     causes?: Record<string, number>;
   };
+  duckdb_optimization?: {
+    step: string;
+    before_s: number;
+    after_s: number;
+  };
+  cross_seed_validation?: CrossSeedRow[];
 };
 
 export type LiveRunResponse = {

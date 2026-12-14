@@ -549,6 +549,60 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
                   </CardContent>
                 </Card>
               )}
+
+              {experiments.cross_seed_validation && experiments.cross_seed_validation.length > 0 && (
+                <Card className="span-12">
+                  <CardHeader
+                    icon={<TileIcon icon={ChartColumnIcon} active />}
+                    title="Fresh-Seed & Cross-Team Verification"
+                    description={
+                      experiments.duckdb_optimization
+                        ? `DuckDB vectorization cut ${experiments.duckdb_optimization.step} from ${experiments.duckdb_optimization.before_s.toFixed(2)}s to ${experiments.duckdb_optimization.after_s.toFixed(2)}s`
+                        : "Measured across fresh seeds and independent LogiNex dataset"
+                    }
+                    titleAs="h3"
+                    action={
+                      experiments.duckdb_optimization ? (
+                        <Badge tone="success">
+                          {`KPI load: ${experiments.duckdb_optimization.before_s.toFixed(2)}s → ${experiments.duckdb_optimization.after_s.toFixed(2)}s`}
+                        </Badge>
+                      ) : undefined
+                    }
+                  />
+                  <CardContent>
+                    <table className="bench__table">
+                      <thead>
+                        <tr className="small muted">
+                          <th>Dataset</th>
+                          <th>Planted Value</th>
+                          <th>Total Recovery</th>
+                          <th>Auto Share</th>
+                          <th>Auto Accuracy</th>
+                          <th>Dbl Billed</th>
+                          <th>Notes</th>
+                          <th>Result</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {experiments.cross_seed_validation.map((cs) => (
+                          <tr key={cs.dataset} className="small">
+                            <td className="mono">{cs.dataset}</td>
+                            <td className="mono">{`₹${Math.round(cs.planted_inr).toLocaleString("en-IN")}`}</td>
+                            <td className="mono">{`${(cs.total_recovery * 100).toFixed(1)}%`}</td>
+                            <td className="mono">{`${(cs.auto_recovery * 100).toFixed(1)}%`}</td>
+                            <td className="mono">{`${(cs.auto_right * 100).toFixed(1)}%`}</td>
+                            <td className="mono">{cs.double_billed}</td>
+                            <td className="muted">{cs.note}</td>
+                            <td>
+                              <Badge tone={cs.status === "PASS" ? "success" : "info"}>{cs.status}</Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              )}
             </div>
           </section>
         )}

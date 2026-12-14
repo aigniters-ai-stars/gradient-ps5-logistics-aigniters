@@ -106,5 +106,72 @@
       "excluded_client": 6,
       "already_billed": 6
     }
-  }
+  },
+  "duckdb_optimization": {
+    "step": "load_logistics_kpi (DuckDB SQL vectorization)",
+    "before_s": 14.14,
+    "after_s": 0.2
+  },
+  "cross_seed_validation": [
+    {
+      "dataset": "data/out (seed 42)",
+      "planted_inr": 2861130.0,
+      "total_recovery": 1.0,
+      "auto_recovery": 0.799,
+      "auto_right": 1.0,
+      "double_billed": 0,
+      "status": "PASS",
+      "note": "All 6 edge-case tags 100%"
+    },
+    {
+      "dataset": "Fresh seed 101",
+      "planted_inr": 2827705.0,
+      "total_recovery": 1.0,
+      "auto_recovery": 0.797,
+      "auto_right": 1.0,
+      "double_billed": 0,
+      "status": "PASS",
+      "note": "All 6 edge-case tags 100%"
+    },
+    {
+      "dataset": "Fresh seed 303",
+      "planted_inr": 2788290.0,
+      "total_recovery": 1.0,
+      "auto_recovery": 0.793,
+      "auto_right": 1.0,
+      "double_billed": 0,
+      "status": "PASS",
+      "note": "All 6 edge-case tags 100%"
+    },
+    {
+      "dataset": "Fresh seed 777",
+      "planted_inr": 2853640.0,
+      "total_recovery": 1.0,
+      "auto_recovery": 0.799,
+      "auto_right": 1.0,
+      "double_billed": 0,
+      "status": "PASS",
+      "note": "All 6 edge-case tags 100%"
+    },
+    {
+      "dataset": "Fresh seed 2026",
+      "planted_inr": 2991330.0,
+      "total_recovery": 1.0,
+      "auto_recovery": 0.808,
+      "auto_right": 1.0,
+      "double_billed": 0,
+      "status": "PASS",
+      "note": "All 6 edge-case tags 100%"
+    },
+    {
+      "dataset": "data-LogiNex (seed 123)",
+      "planted_inr": 2599392.0,
+      "total_recovery": 0.93,
+      "auto_recovery": 0.714,
+      "auto_right": 0.918,
+      "double_billed": 0,
+      "status": "400/400 INR matched",
+      "note": "32 pre-revision clause_ref diffs vs SCHEMA §190"
+    }
+  ]
 }
