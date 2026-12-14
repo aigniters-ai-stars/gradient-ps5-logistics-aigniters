@@ -339,7 +339,7 @@ def render_scorecard(
         if mc:
             lines += [
                 "",
-                "### 3. Model Comparison (Azure GPT vs. Foundry Claude)",
+                "### 3. Model Comparison (GPT-6.2-Sol vs. Claude Sonnet 5.5)",
                 "",
                 "| Model | Total Recovery | Auto Recovery | Auto Accuracy | Calls | Cost (USD) | Runtime (s) | Pass |",
                 "|---|---:|---:|---:|---:|---:|---:|---|",

@@ -408,8 +408,8 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
                 <Card className="span-6">
                   <CardHeader
                     icon={<TileIcon icon={SparklesIcon} active />}
-                    title="Model Comparison (Azure GPT vs. Foundry Claude)"
-                    description="Live LLM Agent runs across Azure AI and Microsoft Foundry"
+                    title="Model Comparison (GPT-6.2-Sol vs. Claude Sonnet 5.5)"
+                    description="Live LLM Agent runs comparing GPT-6.2-Sol and Claude Sonnet 5.5"
                     titleAs="h3"
                   />
                   <CardContent>

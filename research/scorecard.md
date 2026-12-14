@@ -58,7 +58,7 @@
 | Without input sanitization (`enable_injection_guardrail=false`) | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 0 | $0.0101 | 4.41 |
 | With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 16 | $0.0076 | 3.94 |
 
-### 3. Model Comparison (Azure GPT vs. Foundry Claude)
+### 3. Model Comparison (GPT-6.2-Sol vs. Claude Sonnet 5.5)
 
 | Model | Total Recovery | Auto Recovery | Auto Accuracy | Calls | Cost (USD) | Runtime (s) | Pass |
 |---|---:|---:|---:|---:|---:|---:|---|
