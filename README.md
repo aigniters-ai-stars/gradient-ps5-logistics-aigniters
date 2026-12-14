@@ -31,6 +31,7 @@ An end-to-end **Contract-to-Execution** Process Automation solution made up of t
 
 - **Python**: `3.11+` (`3.12` recommended) and **[uv](https://docs.astral.sh/uv/)** (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - **Node.js**: `20.19+` (`22` recommended) and `npm` (for building/running `frontend/roizor-studio`)
+- **Memory**: `2 GB+` RAM recommended for 150,000-row DuckDB processing and synthetic seed generation
 - **Docker** *(optional, for container/cloud deployment)*
 
 ### Environment Variables (`.env`)
@@ -115,7 +116,10 @@ The provided multi-stage [`Dockerfile`](Dockerfile) packages the built **Agent F
 # 1. Build the unified image
 docker build -t gradient-ps5-agent:latest .
 
-# 2. Run offline (deterministic + fuzzy rules) or pass .env for live LLM access
+# 2a. Run offline without needing a .env file (deterministic + fuzzy rules)
+docker run --rm -p 8080:8080 gradient-ps5-agent:latest
+
+# 2b. Or run with live LLM credentials from .env
 docker run --rm -p 8080:8080 --env-file .env gradient-ps5-agent:latest
 ```
 Open `http://<HOST_IP>:8080` and verify `curl http://localhost:8080/api/health`.
