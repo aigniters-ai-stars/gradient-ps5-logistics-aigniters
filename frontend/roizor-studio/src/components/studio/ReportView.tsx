@@ -339,6 +339,61 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
           </section>
         )}
 
+        {liveRun && spec.area === "logistics-billing" && liveRun.score && (
+          <section className="report__section" aria-labelledby="report-scorecard">
+            <SectionLabel id="report-scorecard" aside={`${liveRun.data_dir} · ${liveRun.score.planted_billable_events} planted events`}>
+              Statement 5 Pass Test
+            </SectionLabel>
+            <div className="g12">
+              <Card className="span-6">
+                <CardHeader
+                  icon={<TileIcon icon={CircleCheckIcon} active={liveRun.score.passed} />}
+                  title="Accuracy & Safety Gates"
+                  titleAs="h3"
+                  action={<Badge tone={liveRun.score.passed ? "success" : "danger"}>{liveRun.score.passed ? "PASS" : "FAIL"}</Badge>}
+                />
+                <CardContent>
+                  <dl className="report__facts">
+                    <dt className="muted small">Total recovery (&ge; 85%)</dt>
+                    <dd className="mono">{`${(liveRun.score.total_recovery_rate * 100).toFixed(1)}%`}</dd>
+                    <dt className="muted small">Auto recovery (&ge; 60%)</dt>
+                    <dd className="mono">{`${(liveRun.score.auto_recovery_rate * 100).toFixed(1)}%`}</dd>
+                    <dt className="muted small">Auto accuracy (&ge; 95%)</dt>
+                    <dd className="mono">{`${(liveRun.score.auto_right_rate * 100).toFixed(1)}%`}</dd>
+                    <dt className="muted small">Non-billable (&le; 5%)</dt>
+                    <dd className="mono">{`${(liveRun.score.non_billable_rate * 100).toFixed(2)}%`}</dd>
+                    <dt className="muted small">Double / re-billed (0)</dt>
+                    <dd className="mono">{`${liveRun.score.double_billed_events} / ${liveRun.score.already_billed_violations}`}</dd>
+                    <dt className="muted small">Evidence coverage</dt>
+                    <dd className="mono">{`${(liveRun.score.evidence_coverage * 100).toFixed(0)}% (${liveRun.score.missing_citations} missing citations)`}</dd>
+                  </dl>
+                </CardContent>
+              </Card>
+              <Card className="span-6">
+                <CardHeader
+                  icon={<TileIcon icon={SparklesIcon} />}
+                  title="Tagged Edge Cases"
+                  description="Matched against dataset _key/answer_key.json"
+                  titleAs="h3"
+                />
+                <CardContent>
+                  <div className="sim__tags">
+                    {Object.entries(liveRun.score.tag_summary).map(([tag, ratio]) => {
+                      const [ok, tot] = ratio.split("/");
+                      const full = ok !== undefined && tot !== undefined && ok === tot;
+                      return (
+                        <Badge key={tag} tone={full ? "success" : "warning"}>
+                          {`${tag}: ${ratio}`}
+                        </Badge>
+                      );
+                    })}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          </section>
+        )}
+
         <section className="report__section" aria-labelledby="report-delivery">
           <SectionLabel id="report-delivery">Delivery &amp; provenance</SectionLabel>
           <div className="g12">

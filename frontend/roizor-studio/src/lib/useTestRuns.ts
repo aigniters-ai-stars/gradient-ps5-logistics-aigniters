@@ -5,9 +5,12 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
+  fetchBackendHealth,
   fetchLatestLiveRun,
   getBackendRuns,
+  getSimulatorConfig,
   runStatement5Pipeline,
+  simulateStatement5Seed,
   type BackendStepResult,
   type Statement5RunParams,
 } from "@/lib/backendApi";
@@ -60,9 +63,10 @@ export function buildStatement5Payload(graph: Graph): Statement5RunParams {
   const priced = byType.get("decide_and_price");
   const route = byType.get("route_and_report");
 
+  const simCfg = getSimulatorConfig();
   const payload: Statement5RunParams = {
-    data_dir: "data/out",
-    dry_run: true,
+    data_dir: simCfg.dataDir || "data/out",
+    dry_run: simCfg.dryRun,
     note_method: typeof notes?.config.note_method === "string" ? notes.config.note_method : "model",
     currency: typeof route?.config.currency === "string" ? route.config.currency : "INR",
   };
@@ -140,6 +144,7 @@ export function useTestRuns(graph: Graph) {
   useEffect(() => {
     if (hydrated.current || !isStatement5Graph(graph)) return;
     hydrated.current = true;
+    void fetchBackendHealth();
     void fetchLatestLiveRun().then(() => {
       const persisted = getBackendRuns();
       if (!persisted.length) return;
@@ -198,6 +203,35 @@ export function useTestRuns(graph: Graph) {
     simulateSteps(n, order, g);
   };
 
+  const simulateSeed = (seed: number) => {
+    if (running || !isStatement5Graph(graph)) return;
+    const g = graph;
+    const order = runOrder(g);
+    const n = (runs[0]?.n ?? 0) + 1;
+    activeRun.current = n;
+    const startedAt = Date.now();
+    setRanOn(g);
+    setRuns((rs) => [
+      {
+        n,
+        startedAt,
+        status: "running",
+        steps: order.map((s) => ({ id: s.id, title: s.title, kind: defOf(s).kind, status: "running", at: 0 })),
+      },
+      ...rs,
+    ]);
+    const payload = buildStatement5Payload(g);
+    void simulateStatement5Seed(seed, payload).then((simRes) => {
+      if (activeRun.current !== n) return;
+      if (simRes?.run && simRes.run.status === "ok") {
+        const { mapped, clock, skipped } = mapBackendSteps(order, g, simRes.run.steps);
+        update(n, (r) => ({ ...r, status: skipped ? "skipped" : "passed", steps: mapped, ms: clock, live: true }));
+        return;
+      }
+      simulateSteps(n, order, g);
+    });
+  };
+
   const simulateSteps = (n: number, order: FlowNode[], g: Graph) => {
     let clock = 0;
     let skipped = 0;
@@ -233,5 +267,5 @@ export function useTestRuns(graph: Graph) {
   const stepState: Record<string, { status: StepRunStatus; ms?: number }> = {};
   for (const s of current?.steps ?? []) if (s.status !== "queued") stepState[s.id] = { status: s.status, ms: s.ms };
 
-  return { runs, running, start, current, stepState, tested: !!current && current.status !== "running" };
+  return { runs, running, start, simulateSeed, current, stepState, tested: !!current && current.status !== "running" };
 }

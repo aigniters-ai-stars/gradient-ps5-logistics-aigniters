@@ -34,6 +34,20 @@ export type BackendRunSummary = {
   steps?: BackendStepResult[];
 };
 
+export type BackendHealth = {
+  status: string;
+  statement: number;
+  datasets: string[];
+  model_configured: boolean;
+  model_provider: string;
+  model_id?: string | null;
+};
+
+export type SimulatorConfig = {
+  dataDir: string;
+  dryRun: boolean;
+};
+
 export type BackendScore = {
   planted_billable_events: number;
   planted_unbilled_value: number;
@@ -81,6 +95,7 @@ export type LiveRunResponse = {
 };
 
 const LIVE_STORAGE_KEY = "roizor-live-run";
+const SIM_CFG_KEY = "roizor-sim-config";
 
 function readCachedRun(): LiveRunResponse | null {
   try {
@@ -91,9 +106,31 @@ function readCachedRun(): LiveRunResponse | null {
   }
 }
 
+function readSimConfig(): SimulatorConfig {
+  try {
+    const raw = sessionStorage.getItem(SIM_CFG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SimulatorConfig>;
+      return {
+        dataDir: typeof parsed.dataDir === "string" && parsed.dataDir ? parsed.dataDir : "data/out",
+        dryRun: typeof parsed.dryRun === "boolean" ? parsed.dryRun : true,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { dataDir: "data/out", dryRun: true };
+}
+
 let latestLiveRun: LiveRunResponse | null = readCachedRun();
 let latestBackendRuns: BackendRunSummary[] = [];
+let latestHealth: BackendHealth | null = null;
+let simulatorConfig: SimulatorConfig = readSimConfig();
 const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+  listeners.forEach((l) => l());
+}
 
 export function setLatestLiveRun(run: LiveRunResponse | null): void {
   latestLiveRun = run;
@@ -103,7 +140,63 @@ export function setLatestLiveRun(run: LiveRunResponse | null): void {
   } catch {
     // ignore storage quota errors
   }
-  listeners.forEach((l) => l());
+  notifyListeners();
+}
+
+export function getSimulatorConfig(): SimulatorConfig {
+  return simulatorConfig;
+}
+
+export function setSimulatorConfig(patch: Partial<SimulatorConfig>): void {
+  simulatorConfig = { ...simulatorConfig, ...patch };
+  try {
+    sessionStorage.setItem(SIM_CFG_KEY, JSON.stringify(simulatorConfig));
+  } catch {
+    // ignore storage quota errors
+  }
+  notifyListeners();
+}
+
+export function useSimulatorConfig(): SimulatorConfig {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    getSimulatorConfig,
+    getSimulatorConfig,
+  );
+}
+
+export function getBackendHealth(): BackendHealth | null {
+  return latestHealth;
+}
+
+export function useBackendHealth(): BackendHealth | null {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    getBackendHealth,
+    getBackendHealth,
+  );
+}
+
+export async function fetchBackendHealth(): Promise<BackendHealth | null> {
+  try {
+    const resp = await fetch("/api/health");
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as BackendHealth;
+    if (data && Array.isArray(data.datasets)) {
+      latestHealth = data;
+      notifyListeners();
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function getLatestLiveRun(): LiveRunResponse | null {
@@ -124,7 +217,7 @@ export async function fetchLatestLiveRun(): Promise<LiveRunResponse | null> {
     };
     if (Array.isArray(data?.runs)) {
       latestBackendRuns = data.runs;
-      listeners.forEach((l) => l());
+      notifyListeners();
     }
     if (data?.last_execute) {
       setLatestLiveRun(data.last_execute);
@@ -188,6 +281,52 @@ export async function runStatement5Pipeline(params: Statement5RunParams): Promis
       return data;
     }
     return null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export type SimulateResponse = {
+  seed: number;
+  data_dir: string;
+  datasets: string[];
+  stats: Record<string, unknown>;
+  run?: LiveRunResponse | null;
+};
+
+export async function simulateStatement5Seed(
+  seed: number,
+  params: Statement5RunParams,
+): Promise<SimulateResponse | null> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 120_000);
+  try {
+    const resp = await fetch("/api/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...params, seed, run_after: true }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as SimulateResponse;
+    if (data && Array.isArray(data.datasets)) {
+      latestHealth = latestHealth
+        ? { ...latestHealth, datasets: data.datasets }
+        : {
+            status: "ok",
+            statement: 5,
+            datasets: data.datasets,
+            model_configured: false,
+            model_provider: "offline",
+          };
+      setSimulatorConfig({ dataDir: data.data_dir });
+    }
+    if (data?.run && Array.isArray(data.run.steps)) {
+      setLatestLiveRun(data.run);
+    }
+    return data;
   } catch {
     return null;
   } finally {

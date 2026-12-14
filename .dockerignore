@@ -1,0 +1,17 @@
+.git
+.venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+.env
+*.env
+data/out
+data/sim_*
+data-LogiNex
+runs
+outbox
+frontend/roizor-studio/node_modules
+frontend/roizor-studio/dist
+frontend/roizor-studio/.vite

@@ -14,6 +14,13 @@ import { IconButton } from "@/components/ui/icon-button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import {
+  getBackendHealth,
+  setSimulatorConfig,
+  useBackendHealth,
+  useSimulatorConfig,
+} from "@/lib/backendApi";
 import { defOf, kindLabel, kindTone, needsOf, runOrder, type Graph } from "@/lib/flow";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, ClockIcon, CodeIcon, ListChecksIcon, PlayIcon, SkipIcon, XIcon, ZapIcon } from "@/lib/icons";
 import { kpisOf } from "@/lib/intake";
@@ -142,13 +149,14 @@ function Timeline({ run }: { run: TestRun | undefined }) {
   );
 }
 
-export function RunPanel({ graph, title, spec, runs, running, onStart, onShowStep, onClose, tab, onTab }: {
+export function RunPanel({ graph, title, spec, runs, running, onStart, onSimulateSeed, onShowStep, onClose, tab, onTab }: {
   graph: Graph;
   title: string;
   spec: Spec | null;
   runs: TestRun[];
   running: boolean;
   onStart: () => void;
+  onSimulateSeed?: (seed: number) => void;
   onShowStep: (id: string) => void;
   onClose: () => void;
   tab: RunTab;
@@ -156,7 +164,14 @@ export function RunPanel({ graph, title, spec, runs, running, onStart, onShowSte
 }) {
   // The newest run opens; any other one opens when clicked
   const [opened, setOpened] = useState<Record<number, boolean>>({});
+  const [simSeed, setSimSeed] = useState<string>("101");
   const isOpen = (r: TestRun, i: number) => opened[r.n] ?? i === 0;
+  const health = useBackendHealth() ?? getBackendHealth();
+  const simCfg = useSimulatorConfig();
+  const stmt5 = isStatement5Graph(graph);
+  const datasets = health?.datasets.length ? health.datasets : ["data/out"];
+  const parsedSeed = Number.parseInt(simSeed, 10);
+  const validSeed = Number.isFinite(parsedSeed) && parsedSeed >= 1 && parsedSeed <= 999999;
 
   const triggers = graph.nodes.filter((n) => defOf(n).kind === "trigger");
   const errors = runOrder(graph)
@@ -188,11 +203,63 @@ export function RunPanel({ graph, title, spec, runs, running, onStart, onShowSte
       <ScrollArea className="runpanel__body" fade>
         {tab === "payload" && (
           <div className="runpanel__pad">
-            <p className="muted small runpanel__label">{isStatement5Graph(graph) ? "Statement 5 API payload" : "Test payload"}</p>
+            {stmt5 && (
+              <div className="sim__box">
+                <div className="sim__row">
+                  <label className="small muted" htmlFor="sim-dataset">Dataset</label>
+                  <select
+                    id="sim-dataset"
+                    className="sim__input"
+                    value={datasets.includes(simCfg.dataDir) ? simCfg.dataDir : datasets[0]}
+                    onChange={(e) => setSimulatorConfig({ dataDir: e.target.value })}
+                    disabled={running}
+                  >
+                    {datasets.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                  <Switch
+                    size="sm"
+                    label="Dry run"
+                    checked={simCfg.dryRun}
+                    onChange={(e) => setSimulatorConfig({ dryRun: e.target.checked })}
+                  />
+                  <Badge tone={health?.model_configured ? "success" : "info"}>
+                    {health?.model_configured ? `${health.model_provider}${health.model_id ? `:${health.model_id}` : ""}` : "Offline rules"}
+                  </Badge>
+                </div>
+                {onSimulateSeed && (
+                  <div className="sim__row">
+                    <label className="small muted" htmlFor="sim-seed">Simulate seed</label>
+                    <input
+                      id="sim-seed"
+                      className="sim__input sim__seed"
+                      type="number"
+                      min={1}
+                      max={999999}
+                      value={simSeed}
+                      onChange={(e) => setSimSeed(e.target.value)}
+                      disabled={running}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={<Icon icon={ZapIcon} />}
+                      loading={running}
+                      disabled={!validSeed || running}
+                      onClick={() => validSeed && onSimulateSeed(parsedSeed)}
+                    >
+                      Generate &amp; Run Seed
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+            <p className="muted small runpanel__label">{stmt5 ? "Statement 5 API payload" : "Test payload"}</p>
             <CodeBlock code={samplePayload(graph, title, kpisOf(spec).map((k) => k.id))} language="json" copyable />
             <p className="muted small">
-              {isStatement5Graph(graph)
-                ? "Sent to POST /api/run using your step settings in outbox dry-run mode."
+              {stmt5
+                ? `Sent to POST /api/run on ${simCfg.dataDir} (${simCfg.dryRun ? "outbox dry-run" : "writes outbox files"}).`
                 : "Test runs use this sample data. Nothing is read from or written to your systems."}
             </p>
           </div>

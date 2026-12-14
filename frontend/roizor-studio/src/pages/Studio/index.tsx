@@ -154,6 +154,13 @@ function Studio({ spec }: { spec: Spec }) {
     if (first) flow.select(first.id);
   };
 
+  const simulateSeedRun = (seed: number) => {
+    setValidated(true);
+    setRunOpen(true);
+    setRunTab("runs");
+    tests.simulateSeed(seed);
+  };
+
   /** Test run: open the run panel on its Runs tab and walk the steps with sample data (src/lib/useTestRuns.ts) */
   const testRun = () => {
     setValidated(true);
@@ -441,6 +448,7 @@ function Studio({ spec }: { spec: Spec }) {
                     runs={tests.runs}
                     running={tests.running}
                     onStart={testRun}
+                    onSimulateSeed={simulateSeedRun}
                     onShowStep={(id) => flow.select(id)}
                     onClose={() => setRunOpen(false)}
                     tab={runTab}

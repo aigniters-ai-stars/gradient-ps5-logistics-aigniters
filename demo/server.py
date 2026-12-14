@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import mimetypes
+import os
 import threading
 from dataclasses import asdict
 from http import HTTPStatus
@@ -20,6 +22,7 @@ import yaml
 
 from contract.manifest import load_manifest
 from contract.scoring import key_path, load_key
+from data.generate import generate as generate_dataset
 from research.eval import score_statement5
 from usecase.run import ROOT, load_usecase, run_usecase
 
@@ -149,9 +152,17 @@ def _build_step_overrides(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     dock_hours = payload.get("default_free_dock_hours")
     storage_days = payload.get("default_free_storage_days")
     se_cfg: dict[str, Any] = {}
-    if isinstance(dock_hours, (int, float)) and not isinstance(dock_hours, bool) and dock_hours >= 0:
+    if (
+        isinstance(dock_hours, (int, float))
+        and not isinstance(dock_hours, bool)
+        and dock_hours >= 0
+    ):
         se_cfg["default_free_dock_hours"] = float(dock_hours)
-    if isinstance(storage_days, int) and not isinstance(storage_days, bool) and storage_days >= 0:
+    if (
+        isinstance(storage_days, int)
+        and not isinstance(storage_days, bool)
+        and storage_days >= 0
+    ):
         se_cfg["default_free_storage_days"] = storage_days
     if se_cfg:
         overrides["structured_events"] = se_cfg
@@ -164,10 +175,18 @@ def _build_step_overrides(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     if "use_agent" in payload:
         priced_cfg["use_agent"] = bool(payload["use_agent"])
     max_cases = payload.get("max_agent_cases")
-    if isinstance(max_cases, int) and not isinstance(max_cases, bool) and max_cases >= 0:
+    if (
+        isinstance(max_cases, int)
+        and not isinstance(max_cases, bool)
+        and max_cases >= 0
+    ):
         priced_cfg["max_agent_cases"] = max_cases
     max_steps = payload.get("max_steps_per_case")
-    if isinstance(max_steps, int) and not isinstance(max_steps, bool) and max_steps >= 1:
+    if (
+        isinstance(max_steps, int)
+        and not isinstance(max_steps, bool)
+        and max_steps >= 1
+    ):
         priced_cfg["max_steps_per_case"] = max_steps
     if priced_cfg:
         overrides["priced"] = priced_cfg
@@ -178,7 +197,11 @@ def _build_step_overrides(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if cur:
             route_cfg["currency"] = cur
     limit_inr = payload.get("limit_override_inr")
-    if isinstance(limit_inr, (int, float)) and not isinstance(limit_inr, bool) and limit_inr > 0:
+    if (
+        isinstance(limit_inr, (int, float))
+        and not isinstance(limit_inr, bool)
+        and limit_inr > 0
+    ):
         route_cfg["limit_override_inr"] = float(limit_inr)
     if route_cfg:
         overrides["route"] = route_cfg
@@ -303,9 +326,13 @@ def _snapshot_from_disk(root: Path) -> dict[str, Any] | None:
             cref = str(ln.get("clause_ref") or "")
             chg = float(ln.get("charge") or 0.0)
             by_client[cid] = round(by_client.get(cid, 0.0) + chg, 2)
-            by_clause[f"{cid}:{cref}"] = round(by_clause.get(f"{cid}:{cref}", 0.0) + chg, 2)
+            by_clause[f"{cid}:{cref}"] = round(
+                by_clause.get(f"{cid}:{cref}", 0.0) + chg, 2
+            )
         auto_inr = round(sum(float(ln.get("charge") or 0.0) for ln in auto_lines), 2)
-        analyst_inr = round(sum(float(ln.get("charge") or 0.0) for ln in analyst_lines), 2)
+        analyst_inr = round(
+            sum(float(ln.get("charge") or 0.0) for ln in analyst_lines), 2
+        )
         score_payload: dict[str, Any] | None = None
         if data_dir.is_dir() and key_path(data_dir).exists():
             key = load_key(data_dir)
@@ -344,14 +371,72 @@ def _snapshot_from_disk(root: Path) -> dict[str, Any] | None:
         return None
 
 
+DEFAULT_CORS_ORIGINS = {
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+}
+
+
+def model_status() -> dict[str, Any]:
+    """Return non-secret model configuration status for Studio health telemetry."""
+    provider = os.environ.get("MODEL_PROVIDER", "").strip().lower()
+    model_id = os.environ.get("MODEL_ID", "").strip() or None
+    return {
+        "model_configured": bool(provider and provider not in ("none", "offline")),
+        "model_provider": provider or "offline",
+        "model_id": model_id,
+    }
+
+
+def simulate_dataset(payload: dict[str, Any], root: Path = ROOT) -> dict[str, Any]:
+    """Generate a synthetic Statement 5 seed dataset via data.generate and optionally run it."""
+    raw_seed = payload.get("seed", 101)
+    if isinstance(raw_seed, bool) or not isinstance(raw_seed, int):
+        raise ValueError("seed must be an integer between 1 and 999999")
+    if raw_seed < 1 or raw_seed > 999_999:
+        raise ValueError("seed must be between 1 and 999999")
+
+    root_resolved = root.resolve()
+    target_dir = (root_resolved / "data" / f"sim_{raw_seed}").resolve()
+    if not target_dir.is_relative_to(root_resolved):
+        raise ValueError("simulated dataset path must stay inside the repository root")
+
+    regenerate = bool(payload.get("regenerate", False))
+    with _RUN_LOCK:
+        if regenerate or not (target_dir / "clients.csv").is_file():
+            generated = generate_dataset(raw_seed, target_dir)
+            stats: dict[str, Any] = generated.stats
+        else:
+            key = load_key(target_dir) if key_path(target_dir).exists() else None
+            stats = {
+                "reused": True,
+                "planted_events": len(key.records.get("events", [])) if key else 0,
+            }
+
+    rel_dir = str(target_dir.relative_to(root_resolved))
+    run_payload: dict[str, Any] | None = None
+    if bool(payload.get("run_after", True)):
+        run_payload = execute_pipeline({**payload, "data_dir": rel_dir}, root=root)
+
+    return {
+        "seed": raw_seed,
+        "data_dir": rel_dir,
+        "stats": stats,
+        "datasets": discover_datasets(root),
+        "run": run_payload,
+    }
+
+
 def latest_results_snapshot(root: Path = ROOT) -> dict[str, Any]:
     """Return latest scorecard/results snapshot if already generated on disk."""
     res_path = root / "research" / "results.json"
     sc_path = root / "research" / "scorecard.md"
     exp_path = root / "research" / "experiments.json"
-    last_execute = _LAST_EXECUTE_CACHE.get(
-        str(root.resolve())
-    ) or _snapshot_from_disk(root)
+    last_execute = _LAST_EXECUTE_CACHE.get(str(root.resolve())) or _snapshot_from_disk(
+        root
+    )
     return {
         "runs": list_run_records(root / "runs", limit=8),
         "has_results": res_path.is_file(),
@@ -369,16 +454,70 @@ def latest_results_snapshot(root: Path = ROOT) -> dict[str, Any]:
 
 class StudioHandler(BaseHTTPRequestHandler):
     root: Path = ROOT
+    static_dir: Path | None = None
 
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    def _allowed_origins(self) -> set[str]:
+        origins = set(DEFAULT_CORS_ORIGINS)
+        extra = os.environ.get("CORS_ORIGIN", "").strip()
+        if extra:
+            origins.update(o.strip() for o in extra.split(",") if o.strip())
+        return origins
+
     def _send_cors_headers(self) -> None:
         origin = self.headers.get("Origin", "")
-        if origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+        if origin in self._allowed_origins():
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+    def _serve_static(self, req_path: str) -> bool:
+        if self.static_dir is None or not self.static_dir.is_dir():
+            return False
+        static_root = self.static_dir.resolve()
+        rel = req_path.lstrip("/")
+        candidate = (static_root / (rel or "index.html")).resolve()
+        if not candidate.is_relative_to(static_root):
+            return False
+        target = candidate if candidate.is_file() else None
+        if target is None and not Path(rel).suffix:
+            fallback = static_root / "index.html"
+            if fallback.is_file():
+                target = fallback
+        if target is None:
+            return False
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        data = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+            return None
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "payload too large"}
+            )
+            return None
+        raw_body = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except json.JSONDecodeError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON"})
+            return None
+        if not isinstance(payload, dict):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON object required"})
+            return None
+        return payload
 
     def _send_json(self, code: int, data: Any) -> None:
         body = json.dumps(data).encode("utf-8")
@@ -404,6 +543,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "statement": 5,
                     "datasets": discover_datasets(self.root),
+                    **model_status(),
                 },
             )
             return
@@ -418,34 +558,24 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/api/latest":
             self._send_json(HTTPStatus.OK, latest_results_snapshot(self.root))
             return
+        if not path.startswith("/api/") and self._serve_static(path):
+            return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        if path != "/api/run":
+        if path not in ("/api/run", "/api/simulate"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+        payload = self._read_json_body()
+        if payload is None:
             return
-        if length < 0 or length > MAX_BODY_BYTES:
-            self._send_json(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "payload too large"}
+        try:
+            result = (
+                simulate_dataset(payload, root=self.root)
+                if path == "/api/simulate"
+                else execute_pipeline(payload, root=self.root)
             )
-            return
-        raw_body = self.rfile.read(length) if length > 0 else b"{}"
-        try:
-            payload = json.loads(raw_body.decode("utf-8"))
-        except json.JSONDecodeError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid JSON"})
-            return
-        if not isinstance(payload, dict):
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON object required"})
-            return
-        try:
-            result = execute_pipeline(payload, root=self.root)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
@@ -461,23 +591,51 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+def _default_static_dir(root: Path, override: str | None = None) -> Path | None:
+    if override is not None:
+        p = Path(override).expanduser().resolve()
+        return p if p.is_dir() else None
+    env_dir = os.environ.get("ROIZOR_STATIC_DIR", "").strip()
+    if env_dir:
+        p = Path(env_dir).expanduser().resolve()
+        return p if p.is_dir() else None
+    built = root / "frontend" / "roizor-studio" / "dist"
+    return built if (built / "index.html").is_file() else None
+
+
 def make_server(
-    host: str = "127.0.0.1", port: int = 8787, root: Path = ROOT
+    host: str = "127.0.0.1",
+    port: int = 8787,
+    root: Path = ROOT,
+    static_dir: Path | None = None,
 ) -> ThreadingHTTPServer:
+    resolved_static = (
+        static_dir if static_dir is not None else _default_static_dir(root)
+    )
+
     class ConfiguredHandler(StudioHandler):
         pass
 
     ConfiguredHandler.root = root
+    ConfiguredHandler.static_dir = resolved_static
     return ReusableThreadingHTTPServer((host, port), ConfiguredHandler)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Statement 5 ROIzor Studio demo API")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8787")))
+    parser.add_argument(
+        "--static-dir",
+        default=None,
+        help="Optional directory of built Studio UI static assets (defaults to frontend/roizor-studio/dist if present)",
+    )
     args = parser.parse_args()
-    server = make_server(args.host, args.port, ROOT)
+    static_dir = _default_static_dir(ROOT, args.static_dir)
+    server = make_server(args.host, args.port, ROOT, static_dir=static_dir)
     print(f"Statement 5 Demo API listening on http://{args.host}:{args.port}")
+    if static_dir is not None:
+        print(f"Serving ROIzor Studio static assets from {static_dir}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

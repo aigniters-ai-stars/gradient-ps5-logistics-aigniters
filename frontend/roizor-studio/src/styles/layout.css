@@ -1138,3 +1138,10 @@ h1, h2, h3, h4 { margin: 0; }
 }
 .actions__more:hover { text-decoration: underline; }
 .actions__more:focus-visible { outline: 2px solid var(--page-focus); outline-offset: 2px; border-radius: 2px; }
+
+/* Simulator controls in RunPanel Payload tab & Tagged edge-case pills in ReportView */
+.sim__box { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--page-line); border-radius: var(--aui-radius, 10px); background: var(--page-bg); }
+.sim__row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sim__input { height: 30px; padding: 0 8px; border: 1px solid var(--page-edge); border-radius: 8px; background: var(--page-surface); color: var(--page-ink); font-size: 13px; }
+.sim__seed { width: 92px; font-variant-numeric: tabular-nums; }
+.sim__tags { display: flex; flex-wrap: wrap; gap: 8px; }
