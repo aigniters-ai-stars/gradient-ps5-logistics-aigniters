@@ -1145,3 +1145,7 @@ h1, h2, h3, h4 { margin: 0; }
 .sim__input { height: 30px; padding: 0 8px; border: 1px solid var(--page-edge); border-radius: 8px; background: var(--page-surface); color: var(--page-ink); font-size: 13px; }
 .sim__seed { width: 92px; font-variant-numeric: tabular-nums; }
 .sim__tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.bench__table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+.bench__table th, .bench__table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--page-line); }
+.bench__table th { font-weight: 500; }
+.bench__subhead { margin: 10px 0 6px; font-weight: 500; }

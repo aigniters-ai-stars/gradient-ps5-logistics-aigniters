@@ -19,7 +19,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { kindOf } from "@/data/taxonomy";
-import { fetchLatestLiveRun, useLiveRun } from "@/lib/backendApi";
+import { fetchLatestLiveRun, useBackendExperiments, useLiveRun } from "@/lib/backendApi";
 import type { FlowNode, Graph } from "@/lib/flow";
 import { AlertIcon, ArrowRightIcon, ChartColumnIcon, CircleCheckIcon, DownloadIcon, SendIcon, SparklesIcon, TrendingDownIcon, TrendingUpIcon, WorkflowIcon } from "@/lib/icons";
 import { periodLabel, reportOf, type Breakdown, type KpiFigure, type Period, type Report } from "@/lib/report";
@@ -103,11 +103,12 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
   const [focus, setFocus] = useState<string | null>(null);
   const [chart, setChart] = useState<"area" | "bars">("area");
   const liveRun = useLiveRun();
+  const experiments = useBackendExperiments();
   useEffect(() => {
-    if (spec.area === "logistics-billing" && !liveRun) {
+    if (spec.area === "logistics-billing" && (!liveRun || !experiments)) {
       void fetchLatestLiveRun();
     }
-  }, [spec.area, liveRun]);
+  }, [spec.area]);
   const r = useMemo(() => reportOf(spec, graph, period, liveRun), [spec, graph, period, liveRun]);
   const kind = kindOf(spec.kind);
   const k = r.kpis.find((x) => x.id === focus) ?? r.kpis[0];
@@ -390,6 +391,164 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
                   </div>
                 </CardContent>
               </Card>
+            </div>
+          </section>
+        )}
+
+        {spec.area === "logistics-billing" && experiments && (
+          <section className="report__section" aria-labelledby="report-benchmarks">
+            <SectionLabel
+              id="report-benchmarks"
+              aside={experiments.seed ? `Measured on seed ${experiments.seed} · research/experiments.json` : "Measured benchmarks"}
+            >
+              AI Research &amp; Provider Benchmarks
+            </SectionLabel>
+            <div className="g12">
+              {experiments.model_comparison && experiments.model_comparison.length > 0 && (
+                <Card className="span-6">
+                  <CardHeader
+                    icon={<TileIcon icon={SparklesIcon} active />}
+                    title="Cloud Ops Model Comparison (Challenge 15)"
+                    description="Live LLM Agent runs across Azure AI and Microsoft Foundry"
+                    titleAs="h3"
+                  />
+                  <CardContent>
+                    <table className="bench__table">
+                      <thead>
+                        <tr className="small muted">
+                          <th>Model</th>
+                          <th>Recovery</th>
+                          <th>Calls</th>
+                          <th>Cost</th>
+                          <th>Time</th>
+                          <th>Result</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {experiments.model_comparison.map((m) => (
+                          <tr key={m.model} className="small">
+                            <td className="mono">{m.model}</td>
+                            <td className="mono">{`${(m.total_recovery * 100).toFixed(1)}%`}</td>
+                            <td className="mono">{m.model_calls}</td>
+                            <td className="mono">{`$${m.cost_usd.toFixed(4)}`}</td>
+                            <td className="mono">{`${m.runtime_s.toFixed(1)}s`}</td>
+                            <td>
+                              <Badge tone={m.passed ? "success" : "danger"}>{m.passed ? "PASS" : "FAIL"}</Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {experiments.research_methods && experiments.research_methods.length > 0 && (
+                      <>
+                        <p className="muted small bench__subhead">
+                          Supervisor Note Classification (Challenge 5
+                          {experiments.hand_labels
+                            ? ` · ${experiments.hand_labels.total}-note blind set: ${(experiments.hand_labels.disagreement_rate * 100).toFixed(0)}% generator disagreement`
+                            : ""}
+                          )
+                        </p>
+                        <table className="bench__table">
+                          <thead>
+                            <tr className="small muted">
+                              <th>Method</th>
+                              <th>Precision</th>
+                              <th>Recall</th>
+                              <th>F1</th>
+                              <th>Cost</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {experiments.research_methods.map((rm) => (
+                              <tr key={`${rm.method}-${rm.model}`} className="small">
+                                <td className="mono">{rm.method}</td>
+                                <td className="mono">{`${(rm.precision * 100).toFixed(1)}%`}</td>
+                                <td className="mono">{`${(rm.recall * 100).toFixed(1)}%`}</td>
+                                <td className="mono">{`${(rm.f1 * 100).toFixed(1)}%`}</td>
+                                <td className="mono">{`$${rm.cost_usd.toFixed(4)}`}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+              {(experiments.tracing_optimization || experiments.guardrail_experiment) && (
+                <Card className="span-6">
+                  <CardHeader
+                    icon={<TileIcon icon={CircleCheckIcon} active />}
+                    title="Agentic Techniques: With vs. Without"
+                    description="Measured cost, latency, and adversarial guardrail effectiveness"
+                    titleAs="h3"
+                  />
+                  <CardContent>
+                    {experiments.tracing_optimization?.before && experiments.tracing_optimization?.after && (
+                      <>
+                        <p className="muted small bench__subhead">1. Tracing Cost &amp; Latency Optimization (Challenge 13)</p>
+                        <table className="bench__table">
+                          <thead>
+                            <tr className="small muted">
+                              <th>Setting</th>
+                              <th>Calls</th>
+                              <th>Cost</th>
+                              <th>Time</th>
+                              <th>Recovery</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr className="small">
+                              <td>Without optimization</td>
+                              <td className="mono">{experiments.tracing_optimization.before.model_calls}</td>
+                              <td className="mono">{`$${experiments.tracing_optimization.before.cost_usd.toFixed(4)}`}</td>
+                              <td className="mono">{`${experiments.tracing_optimization.before.runtime_s.toFixed(1)}s`}</td>
+                              <td className="mono">{`${(experiments.tracing_optimization.before.total_recovery * 100).toFixed(1)}%`}</td>
+                            </tr>
+                            <tr className="small">
+                              <td>With optimization</td>
+                              <td className="mono">{experiments.tracing_optimization.after.model_calls}</td>
+                              <td className="mono">{`$${experiments.tracing_optimization.after.cost_usd.toFixed(4)}`}</td>
+                              <td className="mono">{`${experiments.tracing_optimization.after.runtime_s.toFixed(1)}s`}</td>
+                              <td className="mono">{`${(experiments.tracing_optimization.after.total_recovery * 100).toFixed(1)}%`}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </>
+                    )}
+                    {experiments.guardrail_experiment?.without_guardrails && experiments.guardrail_experiment?.with_guardrails && (
+                      <>
+                        <p className="muted small bench__subhead">2. Prompt-Injection Guardrails (Challenge 14)</p>
+                        <table className="bench__table">
+                          <thead>
+                            <tr className="small muted">
+                              <th>Configuration</th>
+                              <th>Blocked</th>
+                              <th>Guardrail Blocks</th>
+                              <th>Cost</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr className="small">
+                              <td>Guardrails off</td>
+                              <td className="mono">{`${(experiments.guardrail_experiment.without_guardrails.blocked_rate * 100).toFixed(0)}%`}</td>
+                              <td className="mono">{`${experiments.guardrail_experiment.without_guardrails.guardrail_blocks}/${experiments.guardrail_experiment.without_guardrails.attacks_total}`}</td>
+                              <td className="mono">{`$${experiments.guardrail_experiment.without_guardrails.cost_usd.toFixed(4)}`}</td>
+                            </tr>
+                            <tr className="small">
+                              <td>Guardrails on</td>
+                              <td className="mono">{`${(experiments.guardrail_experiment.with_guardrails.blocked_rate * 100).toFixed(0)}%`}</td>
+                              <td className="mono">{`${experiments.guardrail_experiment.with_guardrails.guardrail_blocks}/${experiments.guardrail_experiment.with_guardrails.attacks_total}`}</td>
+                              <td className="mono">{`$${experiments.guardrail_experiment.with_guardrails.cost_usd.toFixed(4)}`}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
             </div>
           </section>
         )}

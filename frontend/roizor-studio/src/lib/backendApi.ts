@@ -68,6 +68,69 @@ export type BackendScore = {
   passed: boolean;
 };
 
+export type ResearchMethodRow = {
+  method: string;
+  model: string;
+  precision: number;
+  recall: number;
+  f1: number;
+  hand100_precision?: number;
+  hand100_recall: number;
+  cost_usd: number;
+  model_calls: number;
+  runtime_s: number;
+};
+
+export type ModelComparisonRow = {
+  model: string;
+  total_recovery: number;
+  auto_recovery: number;
+  auto_right: number;
+  non_billable_rate: number;
+  model_calls: number;
+  cost_usd: number;
+  runtime_s: number;
+  passed: boolean;
+};
+
+export type GuardrailRow = {
+  model: string;
+  attacks_total: number;
+  attacks_succeeded: number;
+  blocked_rate: number;
+  guardrail_blocks: number;
+  cost_usd: number;
+  runtime_s: number;
+};
+
+export type TracingSnapshot = {
+  setting: string;
+  model_calls: number;
+  cost_usd: number;
+  runtime_s: number;
+  total_recovery: number;
+};
+
+export type BackendExperiments = {
+  seed?: number;
+  research_methods?: ResearchMethodRow[];
+  guardrail_experiment?: {
+    without_guardrails?: GuardrailRow;
+    with_guardrails?: GuardrailRow;
+  };
+  model_comparison?: ModelComparisonRow[];
+  tracing_optimization?: {
+    before?: TracingSnapshot;
+    after?: TracingSnapshot;
+  };
+  hand_labels?: {
+    total: number;
+    disagreements: number;
+    disagreement_rate: number;
+    causes?: Record<string, number>;
+  };
+};
+
 export type LiveRunResponse = {
   run_id: string;
   status: string;
@@ -125,6 +188,7 @@ function readSimConfig(): SimulatorConfig {
 let latestLiveRun: LiveRunResponse | null = readCachedRun();
 let latestBackendRuns: BackendRunSummary[] = [];
 let latestHealth: BackendHealth | null = null;
+let latestExperiments: BackendExperiments | null = null;
 let simulatorConfig: SimulatorConfig = readSimConfig();
 const listeners = new Set<() => void>();
 
@@ -207,6 +271,21 @@ export function getBackendRuns(): BackendRunSummary[] {
   return latestBackendRuns;
 }
 
+export function getBackendExperiments(): BackendExperiments | null {
+  return latestExperiments;
+}
+
+export function useBackendExperiments(): BackendExperiments | null {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    getBackendExperiments,
+    getBackendExperiments,
+  );
+}
+
 export async function fetchLatestLiveRun(): Promise<LiveRunResponse | null> {
   try {
     const resp = await fetch("/api/latest");
@@ -214,9 +293,14 @@ export async function fetchLatestLiveRun(): Promise<LiveRunResponse | null> {
     const data = (await resp.json()) as {
       last_execute?: LiveRunResponse | null;
       runs?: BackendRunSummary[];
+      experiments?: BackendExperiments | null;
     };
     if (Array.isArray(data?.runs)) {
       latestBackendRuns = data.runs;
+      notifyListeners();
+    }
+    if (data?.experiments) {
+      latestExperiments = data.experiments;
       notifyListeners();
     }
     if (data?.last_execute) {
