@@ -427,7 +427,7 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
                       <tbody>
                         {experiments.model_comparison.map((m) => (
                           <tr key={m.model} className="small">
-                            <td className="mono">{m.model}</td>
+                            <td className="mono">{m.model.includes(":") ? m.model.split(":").slice(1).join(":") : m.model}</td>
                             <td className="mono">{`${(m.total_recovery * 100).toFixed(1)}%`}</td>
                             <td className="mono">{m.model_calls}</td>
                             <td className="mono">{`$${m.cost_usd.toFixed(4)}`}</td>

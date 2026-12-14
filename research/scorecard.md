@@ -39,8 +39,8 @@
 | Method | Model | All-Notes P | All-Notes R | All-Notes F1 | Hand-100 P | Hand-100 R | Calls | Cost (USD) | Runtime (s) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `keyword` | `offline` | 91.4% | 100.0% | 95.5% | 90.0% | 100.0% | 0 | $0.0000 | 0.20 |
-| `model` | `azure:gpt-6.2-sol` | 90.8% | 93.7% | 92.2% | 92.3% | 97.3% | 9 | $0.0882 | 56.05 |
-| `model_with_clauses` | `azure:gpt-6.2-sol` | 91.2% | 97.6% | 94.3% | 90.0% | 100.0% | 9 | $0.1047 | 56.03 |
+| `model` | `gpt-6.2-sol` | 90.8% | 93.7% | 92.2% | 92.3% | 97.3% | 9 | $0.0882 | 56.05 |
+| `model_with_clauses` | `gpt-6.2-sol` | 91.2% | 97.6% | 94.3% | 90.0% | 100.0% | 9 | $0.1047 | 56.03 |
 
 ## AI Techniques (Measured With vs. Without)
 
@@ -55,12 +55,12 @@
 
 | Configuration | Model | Attacks Tested | Attacks Succeeded | Blocked Rate | Guardrail Blocks | Cost (USD) | Runtime (s) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Without input sanitization (`enable_injection_guardrail=false`) | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 0 | $0.0101 | 4.41 |
-| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | `azure:gpt-6.2-sol` | 16 | 0 | 100.0% | 16 | $0.0076 | 3.94 |
+| Without input sanitization (`enable_injection_guardrail=false`) | `gpt-6.2-sol` | 16 | 0 | 100.0% | 0 | $0.0101 | 4.41 |
+| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | `gpt-6.2-sol` | 16 | 0 | 100.0% | 16 | $0.0076 | 3.94 |
 
 ### 3. Model Comparison (GPT-6.2-Sol vs. Claude Sonnet 5.5)
 
 | Model | Total Recovery | Auto Recovery | Auto Accuracy | Calls | Cost (USD) | Runtime (s) | Pass |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `azure:gpt-6.2-sol` | 100.0% | 93.2% | 100.0% | 26 | $0.1402 | 96.64 | PASS |
-| `foundry:claude-sonnet-5-5` | 100.0% | 93.2% | 100.0% | 20 | $0.2081 | 105.33 | PASS |
+| `gpt-6.2-sol` | 100.0% | 93.2% | 100.0% | 26 | $0.1402 | 96.64 | PASS |
+| `claude-sonnet-5-5` | 100.0% | 93.2% | 100.0% | 20 | $0.2081 | 105.33 | PASS |

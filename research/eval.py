@@ -202,6 +202,10 @@ def score_statement5(name: str, results: Results, key: AnswerKey) -> Statement5S
     )
 
 
+def _display_model(name: str) -> str:
+    return name.split(":", 1)[1] if ":" in name else name
+
+
 def render_scorecard(
     scores: list[Statement5Score],
     data_dir: Path,
@@ -301,7 +305,7 @@ def render_scorecard(
         for rm in exp.get("research_methods", []):
             h100_p = rm.get("hand100_precision", rm["precision"])
             lines.append(
-                f"| `{rm['method']}` | `{rm['model']}` | {rm['precision']:.1%} | "
+                f"| `{rm['method']}` | `{_display_model(str(rm['model']))}` | {rm['precision']:.1%} | "
                 f"{rm['recall']:.1%} | {rm['f1']:.1%} | {h100_p:.1%} | {rm['hand100_recall']:.1%} | "
                 f"{rm['model_calls']} | ${rm['cost_usd']:.4f} | {rm['runtime_s']:.2f} |"
             )
@@ -331,8 +335,8 @@ def render_scorecard(
                 "",
                 "| Configuration | Model | Attacks Tested | Attacks Succeeded | Blocked Rate | Guardrail Blocks | Cost (USD) | Runtime (s) |",
                 "|---|---|---:|---:|---:|---:|---:|---:|",
-                f"| Without input sanitization (`enable_injection_guardrail=false`) | `{wo.get('model', '-')}` | {wo.get('attacks_total', 0)} | {wo.get('attacks_succeeded', 0)} | {wo.get('blocked_rate', 0):.1%} | {wo.get('guardrail_blocks', 0)} | ${wo.get('cost_usd', 0.0):.4f} | {wo.get('runtime_s', 0.0):.2f} |",
-                f"| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | `{wg.get('model', '-')}` | {wg.get('attacks_total', 0)} | {wg.get('attacks_succeeded', 0)} | {wg.get('blocked_rate', 0):.1%} | {wg.get('guardrail_blocks', 0)} | ${wg.get('cost_usd', 0.0):.4f} | {wg.get('runtime_s', 0.0):.2f} |",
+                f"| Without input sanitization (`enable_injection_guardrail=false`) | `{_display_model(str(wo.get('model', '-')))}` | {wo.get('attacks_total', 0)} | {wo.get('attacks_succeeded', 0)} | {wo.get('blocked_rate', 0):.1%} | {wo.get('guardrail_blocks', 0)} | ${wo.get('cost_usd', 0.0):.4f} | {wo.get('runtime_s', 0.0):.2f} |",
+                f"| With input sanitization + contract rate lock (`enable_injection_guardrail=true`) | `{_display_model(str(wg.get('model', '-')))}` | {wg.get('attacks_total', 0)} | {wg.get('attacks_succeeded', 0)} | {wg.get('blocked_rate', 0):.1%} | {wg.get('guardrail_blocks', 0)} | ${wg.get('cost_usd', 0.0):.4f} | {wg.get('runtime_s', 0.0):.2f} |",
             ]
 
         mc = exp.get("model_comparison", [])
@@ -346,7 +350,7 @@ def render_scorecard(
             ]
             for row in mc:
                 lines.append(
-                    f"| `{row['model']}` | {row['total_recovery']:.1%} | {row['auto_recovery']:.1%} | "
+                    f"| `{_display_model(str(row['model']))}` | {row['total_recovery']:.1%} | {row['auto_recovery']:.1%} | "
                     f"{row['auto_right']:.1%} | {row['model_calls']} | ${row['cost_usd']:.4f} | "
                     f"{row['runtime_s']:.2f} | {'PASS' if row['passed'] else 'FAIL'} |"
                 )
