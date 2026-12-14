@@ -399,9 +399,9 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
           <section className="report__section" aria-labelledby="report-benchmarks">
             <SectionLabel
               id="report-benchmarks"
-              aside={experiments.seed ? `Measured on seed ${experiments.seed} · research/experiments.json` : "Measured benchmarks"}
+              aside={experiments.seed ? `Statement 5 observations (seed ${experiments.seed}) · research/experiments.json` : "Statement 5 observations"}
             >
-              AI Research &amp; Provider Benchmarks
+              Statement 5 AI Research &amp; Model Benchmarks
             </SectionLabel>
             <div className="g12">
               {experiments.model_comparison && experiments.model_comparison.length > 0 && (
@@ -442,11 +442,10 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
                     {experiments.research_methods && experiments.research_methods.length > 0 && (
                       <>
                         <p className="muted small bench__subhead">
-                          Supervisor Note Classification (Challenge 5
+                          Supervisor Note Classification
                           {experiments.hand_labels
-                            ? ` · ${experiments.hand_labels.total}-note blind set: ${(experiments.hand_labels.disagreement_rate * 100).toFixed(0)}% generator disagreement`
+                            ? ` (${experiments.hand_labels.total}-note blind set: ${(experiments.hand_labels.disagreement_rate * 100).toFixed(0)}% generator disagreement)`
                             : ""}
-                          )
                         </p>
                         <table className="bench__table">
                           <thead>
@@ -487,7 +486,7 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
                   <CardContent>
                     {experiments.tracing_optimization?.before && experiments.tracing_optimization?.after && (
                       <>
-                        <p className="muted small bench__subhead">1. Tracing Cost &amp; Latency Optimization (Challenge 13)</p>
+                        <p className="muted small bench__subhead">1. Tracing Cost &amp; Latency Optimization</p>
                         <table className="bench__table">
                           <thead>
                             <tr className="small muted">
@@ -519,7 +518,7 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
                     )}
                     {experiments.guardrail_experiment?.without_guardrails && experiments.guardrail_experiment?.with_guardrails && (
                       <>
-                        <p className="muted small bench__subhead">2. Prompt-Injection Guardrails (Challenge 14)</p>
+                        <p className="muted small bench__subhead">2. Prompt-Injection Guardrails</p>
                         <table className="bench__table">
                           <thead>
                             <tr className="small muted">
