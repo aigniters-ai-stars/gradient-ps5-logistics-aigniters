@@ -339,7 +339,7 @@ def render_scorecard(
         if mc:
             lines += [
                 "",
-                "### 3. Model Comparison Across Cloud Ops Providers (Challenge 15)",
+                "### 3. Model Comparison (Azure GPT vs. Foundry Claude)",
                 "",
                 "| Model | Total Recovery | Auto Recovery | Auto Accuracy | Calls | Cost (USD) | Runtime (s) | Pass |",
                 "|---|---:|---:|---:|---:|---:|---:|---|",
