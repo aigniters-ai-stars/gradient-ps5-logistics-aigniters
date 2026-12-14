@@ -20,6 +20,7 @@ An end-to-end **Contract-to-Execution** Process Automation solution made up of t
 | `usecase/` | `usecase.yaml` (chains the 7 blocks and writes `research/results.json`) and `run.py` (pipeline runner). |
 | `data/` | `SCHEMA.md` (agreed Statement 5 schema), `generate.py` (seed simulator), `templates/` (contract & note phrasing pools). Generated outputs (`data/out/`, `data/sim_*/`) are gitignored. |
 | `demo/` | `server.py` (HTTP backend + Simulator API + SPA static asset server) and `test_server.py`. |
+| `docs/` | [`DEPLOYMENT.md`](docs/DEPLOYMENT.md) — standalone step-by-step cloud & local deployment guide. |
 | `frontend/roizor-studio/` | ROIzor Studio UI connected to `/api/*` (`src/lib/backendApi.ts`, `RunPanel.tsx`, `ReportView.tsx`). |
 | `research/` | `eval.py`, `eval_notes.py`, `experiments.py`, `decision_note.md`, `scorecard.md`, `experiments.json`, and `hand_labels.csv`. |
 | `tests/` | Contract, manifest, model, store, graph, runner, scoring, and eval-notes test suites. |
@@ -108,6 +109,8 @@ Open `http://localhost:8080` (serves both the built ROIzor Studio SPA and `/api/
 ---
 
 ## 4. Running in Any Supported Cloud Environment
+
+> For the full standalone cloud deployment, environment variable, and post-deploy smoke test guide, see **[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)**.
 
 The provided multi-stage [`Dockerfile`](Dockerfile) packages the built **Agent Front-end**, **Back-end + 7 blocks**, and **Simulator** (`data/generate.py` + pre-seeded `data/out`) into one stateless HTTP service listening on `0.0.0.0:$PORT` (default `8080`) with health check `GET /api/health`.
 
