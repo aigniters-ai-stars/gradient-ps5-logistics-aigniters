@@ -7,7 +7,7 @@
 import { allSubjectAreas, areaOf, kindOf } from "@/data/taxonomy";
 import type { BackendRunSummary, LiveRunResponse } from "@/lib/backendApi";
 import { defOf, runOrder, type FlowNode, type Graph } from "@/lib/flow";
-import { kpisOf, type FlowKpi } from "@/lib/intake";
+import { isStatement5Flow, kpisOf, type FlowKpi } from "@/lib/intake";
 import type { Spec } from "@/lib/spec";
 
 export type Period = "week" | "month" | "quarter";
@@ -240,12 +240,13 @@ const currencySymbolOf = (code: string): string => {
 };
 
 export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: LiveRunResponse | null = null): Report {
+  const isStmt5 = isStatement5Flow(spec, graph);
   const area = areaOf(spec.area);
   const kind = kindOf(spec.kind);
   const subjects = (area?.subjectAreas ?? []).filter((s) => spec.subjects.includes(s.id));
   const routeNode = graph.nodes.find((n) => n.type === "route_and_report");
   const routeCur = typeof routeNode?.config.currency === "string" ? routeNode.config.currency : "INR";
-  const sym = spec.area === "logistics-billing" ? currencySymbolOf(routeCur) : "£";
+  const sym = isStmt5 ? currencySymbolOf(routeCur) : "£";
   const kpis = kpisOf(spec).slice(0, 4).map((k) => figureOf(k, period, sym));
   const by = list(spec.values.breakdowns).length ? list(spec.values.breakdowns) : (area?.breakdowns ?? ["week"]);
   const breakdowns = kpis[0] ? by.filter((b) => b !== "week").slice(0, 2).map((b) => breakdownOf(b, kpis[0], period, sym)) : [];
@@ -264,7 +265,7 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
   };
 
   let recs = recommendationsOf(spec);
-  if (liveRun && spec.area === "logistics-billing" && liveRun.route) {
+  if (liveRun && isStmt5 && liveRun.route) {
     const rData = liveRun.route;
     const score = liveRun.score;
     const recoveredInr = score?.total_recovered_value ?? rData.total_recovered_inr ?? 0;
@@ -343,7 +344,7 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
   }
 
   const narrative: string[] = [];
-  if (liveRun && spec.area === "logistics-billing" && liveRun.route) {
+  if (liveRun && isStmt5 && liveRun.route) {
     const recoveredVal = liveRun.score?.total_recovered_value ?? liveRun.route.total_recovered_inr ?? 0;
     const autoLines = liveRun.score?.auto_added_lines ?? liveRun.route.auto_added_count ?? 0;
     const analystLines = liveRun.score?.analyst_lines ?? liveRun.route.analyst_count ?? 0;
@@ -365,7 +366,7 @@ export function reportOf(spec: Spec, graph: Graph, period: Period, liveRun: Live
   if (!kpis.length) gaps.push({ text: "No KPIs: add them to the spec or pick a subject area", fix: "spec:kpis" });
   if (!sources.read) gaps.push({ text: "Nothing reads data yet: add a source or a subject-area read block", fix: "blocks" });
   if (!sources.output && !sources.write) gaps.push({ text: "Nothing sends the report: add Deliver, Notify or Dashboard", fix: "blocks" });
-  if (sources.explain && !sources.check && spec.area !== "logistics-billing") gaps.push({ text: "The AI narrative isn't checked: add a check after it", fix: "blocks" });
+  if (sources.explain && !sources.check && !isStmt5) gaps.push({ text: "The AI narrative isn't checked: add a check after it", fix: "blocks" });
 
   return {
     title: spec.title,
@@ -399,7 +400,7 @@ export function sandboxRunsOf(
   backendRuns: BackendRunSummary[] = [],
 ): SandboxRun[] {
   if (!since) return [];
-  if (spec.area === "logistics-billing" && backendRuns.length > 0) {
+  if (isStatement5Flow(spec, graph) && backendRuns.length > 0) {
     return backendRuns.slice(0, 6).map((br) => {
       const ms = Math.round((br.steps ?? []).reduce((t, s) => t + (s.seconds ?? 0) * 1000, 0));
       const parsed = br.started_at ? Date.parse(br.started_at) : NaN;

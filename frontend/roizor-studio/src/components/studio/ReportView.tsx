@@ -22,6 +22,7 @@ import { kindOf } from "@/data/taxonomy";
 import { fetchLatestLiveRun, useBackendExperiments, useLiveRun } from "@/lib/backendApi";
 import type { FlowNode, Graph } from "@/lib/flow";
 import { AlertIcon, ArrowRightIcon, ChartColumnIcon, CircleCheckIcon, DownloadIcon, SendIcon, SparklesIcon, TrendingDownIcon, TrendingUpIcon, WorkflowIcon } from "@/lib/icons";
+import { isStatement5Flow } from "@/lib/intake";
 import { periodLabel, reportOf, type Breakdown, type KpiFigure, type Period, type Report } from "@/lib/report";
 import type { Spec } from "@/lib/spec";
 import { Insight, SectionLabel, StatTabs, TileIcon, TrendChart, tabIdOf } from "./Dashboard";
@@ -104,11 +105,12 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
   const [chart, setChart] = useState<"area" | "bars">("area");
   const liveRun = useLiveRun();
   const experiments = useBackendExperiments();
+  const isStmt5 = isStatement5Flow(spec, graph);
   useEffect(() => {
-    if (spec.area === "logistics-billing" && (!liveRun || !experiments)) {
+    if (isStmt5 && (!liveRun || !experiments)) {
       void fetchLatestLiveRun();
     }
-  }, [spec.area]);
+  }, [isStmt5]);
   const r = useMemo(() => reportOf(spec, graph, period, liveRun), [spec, graph, period, liveRun]);
   const kind = kindOf(spec.kind);
   const k = r.kpis.find((x) => x.id === focus) ?? r.kpis[0];
@@ -178,7 +180,7 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
         <div className="view__note" role="note">
           {live || liveRun ? <Badge tone="success" dot live>Live backend</Badge> : <Badge tone="info">Preview</Badge>}
           <span className="small">
-            {liveRun && spec.area === "logistics-billing"
+            {liveRun && isStmt5
               ? `Populated from real Statement 5 run ${liveRun.run_id} on ${liveRun.data_dir} (${liveRun.total_model_calls} model calls, $${liveRun.total_cost_usd.toFixed(4)}).`
               : live
                 ? `Each run fills this in with real data${r.schedule ? ` (${r.schedule})` : ""} and sends it to ${r.recipients.join(", ") || "the recipients"}.`
@@ -340,7 +342,7 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
           </section>
         )}
 
-        {liveRun && spec.area === "logistics-billing" && liveRun.score && (
+        {liveRun && isStmt5 && liveRun.score && (
           <section className="report__section" aria-labelledby="report-scorecard">
             <SectionLabel id="report-scorecard" aside={`${liveRun.data_dir} · ${liveRun.score.planted_billable_events} planted events`}>
               Statement 5 Pass Test
@@ -395,7 +397,7 @@ export function ReportView({ spec, graph, live, onShowStep }: { spec: Spec; grap
           </section>
         )}
 
-        {spec.area === "logistics-billing" && experiments && (
+        {isStmt5 && experiments && (
           <section className="report__section" aria-labelledby="report-benchmarks">
             <SectionLabel
               id="report-benchmarks"

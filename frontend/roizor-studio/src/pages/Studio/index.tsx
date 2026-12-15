@@ -27,7 +27,7 @@ import type { AssistantAction } from "@/lib/assistant";
 import type { RunState } from "@/components/studio/StepNode";
 import { needInputText, needsOf, runOrder } from "@/lib/flow";
 import { useFlow } from "@/lib/useFlow";
-import { ScopeContext, kpisOf, scopeOf, templateGraph } from "@/lib/intake";
+import { ScopeContext, isStatement5Flow, kpisOf, scopeOf, statement5Spec, templateGraph } from "@/lib/intake";
 import { setSpec, useUseCase, type Spec } from "@/lib/spec";
 import type { Template } from "@/data/taxonomy";
 import { useTestRuns } from "@/lib/useTestRuns";
@@ -109,11 +109,41 @@ function Studio({ spec }: { spec: Spec }) {
   const toSandbox = () => setSpec((s) => ({ ...s, stage: "sandbox", sandboxAt: Date.now(), history: logged("Promoted to the sandbox: replayed the last six scheduled runs on real data") }));
   const pause = (paused: boolean) => setSpec((s) => ({ ...s, paused, history: logged(paused ? "Paused" : "Resumed") }));
   const switchOff = () => setSpec((s) => ({ ...s, stage: "draft", paused: false, liveAt: undefined, sandboxAt: undefined, history: logged("Switched off: back to a draft") }));
-  /** A template fills the canvas; its main subject area becomes the use case's when it's for the same business area */
+  /** Sync spec & header state when loading a template or detecting Statement 5 blocks under a stale area */
+  const syncAreaSpec = (areaId: string, kindId: Template["kind"], subjectAreas: string[], fallbackTitle: string) => {
+    const s5 = areaId === "logistics-billing" ? statement5Spec(false) : null;
+    const nextTitle = s5 ? s5.title : fallbackTitle;
+    const nextOwner = useCase.owner || s5?.owner || "";
+    const nextGoal = s5 && typeof s5.values.goal === "string" ? s5.values.goal : useCase.goal;
+    setSpec((s) => ({
+      ...s,
+      kind: kindId,
+      area: areaId,
+      subjects: subjectAreas.slice(0, 1),
+      subjectsPicked: true,
+      title: nextTitle,
+      owner: s.owner || s5?.owner || "",
+      values: s5 ? s5.values : s.values,
+      touched: s5 ? s5.touched : s.touched,
+    }));
+    setUseCase({ title: nextTitle, goal: nextGoal, owner: nextOwner });
+  };
+
+  /** A template fills the canvas; cross-domain templates also switch area, kind, title, and spec fields */
   const loadTemplate = (t: Template) => {
     flow.replace(templateGraph(t));
-    if (t.area === spec.area) setSpec((s) => ({ ...s, subjects: t.subjectAreas.slice(0, 1), subjectsPicked: true }));
+    if (t.area === spec.area) {
+      setSpec((s) => ({ ...s, subjects: t.subjectAreas.slice(0, 1), subjectsPicked: true }));
+      return;
+    }
+    syncAreaSpec(t.area, t.kind, t.subjectAreas, t.title);
   };
+
+  useEffect(() => {
+    if (spec.area !== "logistics-billing" && isStatement5Flow(spec, flow.graph)) {
+      syncAreaSpec("logistics-billing", "process-automation", ["logistics-ops"], "3PL unbilled extra-work billing (Statement 5)");
+    }
+  }, [spec.area, flow.graph]);
   const tests = useTestRuns(flow.graph);
   const runState: Record<string, RunState> = {};
   const runMs: Record<string, number> = {};

@@ -1,6 +1,6 @@
 # Deployment & Cloud Run Guide — Statement 5 (3PL Contract Billing)
 
-Step-by-step instructions to build, configure, deploy, and verify all three components of the **Team AIgniters** Gradient 2026 Statement 5 solution in local or cloud environments:
+Step-by-step instructions to build, configure, deploy, and verify all three components of the **Team AIgniters** Gradient 2026 Statement 5 solution in local or cloud environments (currently deployed at https://gradient-ps5-agent.victoriouspond-09573bed.eastus.azurecontainerapps.io/):
 
 1. **Agent Front-end:** ROIzor Studio (`frontend/roizor-studio/`, React + TypeScript + Vite)
 2. **Back-end + 7-Block Pipeline:** Statement 5 DuckDB blocks (`blocks/`), runner (`usecase/`), and HTTP server (`demo/server.py`)

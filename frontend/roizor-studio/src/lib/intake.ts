@@ -12,6 +12,7 @@ import {
   coreGroups,
   kindOf,
   kinds,
+  templates,
   type BusinessArea,
   type IntakeField,
   type IntakeValue,
@@ -167,6 +168,36 @@ export function templateGraph(t: Template): Graph {
   return {
     nodes: [...byId.values()],
     edges: t.edges.map(([from, to, port]) => edge(byId.get(from)!, byId.get(to)!, port ?? "out")),
+  };
+}
+
+/** Whether a spec or canvas graph represents the Statement 5 3PL contract billing pipeline. */
+export function isStatement5Flow(spec?: Pick<Spec, "area"> | null, graph?: Graph | null): boolean {
+  if (spec?.area === "logistics-billing") return true;
+  return Boolean(
+    graph?.nodes.some((n) => !n.off && (n.type === "load_logistics_kpi" || n.type === "route_and_report")),
+  );
+}
+
+/** Complete Statement 5 spec (and optional pre-populated 7-block graph) for demos and template switches. */
+export function statement5Spec(includeGraph = true): Spec {
+  const tpl = templates.find((t) => t.id === "logistics-unbilled-recovery");
+  return {
+    kind: "process-automation",
+    area: "logistics-billing",
+    values: {
+      goal: "Recover 100% of unbilled 3PL warehouse extra-work revenue across task logs, dock delays, storage overages, and supervisor notes without double-billing.",
+      action: "Add validated single-clause invoice lines to auto_added_invoice_lines.json and route high-value or ambiguous cases to analyst_exception_queue.json.",
+      changeLimit: "Auto-add only lines <= 25,000 INR matching 1 active contract clause; max 30 agent adjudication cases per run.",
+      guardrails: ["Only within business hours", "Stop on stale data"],
+      rollback: "Run with --dry-run first to write outbox files only; discard generated auto_added_invoice_lines.json and analyst_exception_queue.json or re-run before approval to revert.",
+    },
+    touched: ["goal", "action", "changeLimit", "guardrails", "rollback"],
+    subjects: tpl ? tpl.subjectAreas.slice(0, 1) : ["logistics-ops"],
+    subjectsPicked: true,
+    title: tpl ? tpl.title : "3PL unbilled extra-work billing (Statement 5)",
+    owner: "AIgniters",
+    graph: includeGraph && tpl ? templateGraph(tpl) : null,
   };
 }
 

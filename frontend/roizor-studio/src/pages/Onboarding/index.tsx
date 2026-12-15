@@ -25,10 +25,9 @@ import { Icon } from "@/components/studio/Icon";
 import { FieldHead, SpecField } from "@/components/studio/SpecFields";
 import { IconRail } from "@/components/studio/IconRail";
 import { Logo } from "@/components/studio/Logo";
-import { useCase as sampleUseCase } from "@/data/studio-mock";
 import { areaOf, businessAreas, industry, kindOf, kinds, type IntakeValue, type Kind } from "@/data/taxonomy";
 import { ArrowRightIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, SparklesIcon } from "@/lib/icons";
-import { countStates, draftFromText, groupFields, resolvedValues, starterGraph, statusOf, suggestedSubjects, titleFrom, valueOf } from "@/lib/intake";
+import { countStates, draftFromText, groupFields, resolvedValues, starterGraph, statement5Spec, statusOf, suggestedSubjects, titleFrom, valueOf } from "@/lib/intake";
 import { navigate } from "@/lib/router";
 import { useRailOpen } from "@/lib/rail";
 import { answerSetup, exampleDescription, setupSuggestions, type SetupAction } from "@/lib/setupAssistant";
@@ -36,19 +35,9 @@ import { useMedia } from "@/lib/useMedia";
 import { useSession } from "@/lib/session";
 import { emptyIntake, setIntake, startUseCase, useUseCase, type Intake, type Spec } from "@/lib/spec";
 
-/** The sample use case: the weekly gross margin report, already composed */
+/** The sample use case: opens directly into Statement 5 3PL Contract Billing so all KPIs & benchmarks render cleanly */
 export function sampleSpec(): Spec {
-  return {
-    kind: "analytics",
-    area: "finance",
-    values: { goal: sampleUseCase.goal, kpis: ["Gross margin %", "Margin vs plan"], recipients: ["Finance team"], frequency: "Every Monday, 07:00", compare: "Same period last year" },
-    touched: ["goal", "kpis", "recipients"],
-    subjects: ["margin-sales"],
-    subjectsPicked: true,
-    title: sampleUseCase.title,
-    owner: "",
-    graph: null,
-  };
+  return statement5Spec(true);
 }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
